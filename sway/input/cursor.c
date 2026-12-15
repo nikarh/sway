@@ -256,6 +256,7 @@ void cursor_handle_activity_from_idle_source(struct sway_cursor *cursor,
 
 	seat_idle_notify_activity(cursor->seat, idle_source);
 	if (idle_source != IDLE_SOURCE_TOUCH) {
+		cursor->used = true;
 		cursor_unhide(cursor);
 	}
 }
@@ -267,7 +268,7 @@ void cursor_handle_activity_from_device(struct sway_cursor *cursor,
 }
 
 void cursor_unhide(struct sway_cursor *cursor) {
-	if (!cursor->hidden) {
+	if (!cursor->hidden || !cursor->used) {
 		return;
 	}
 
@@ -1072,6 +1073,8 @@ struct sway_cursor *sway_cursor_create(struct sway_seat *seat) {
 	cursor->previous.y = wlr_cursor->y;
 
 	cursor->seat = seat;
+	// Don't show up on top of the boot splash or the login screen
+	cursor->hidden = true;
 	wlr_cursor_attach_output_layout(wlr_cursor, root->output_layout);
 
 	cursor->hide_source = wl_event_loop_add_timer(server.wl_event_loop,
