@@ -993,6 +993,25 @@ static void sort_output_configs_by_priority(
 	qsort(configs, configs_len, sizeof(*configs), compare_matched_output_config_priority);
 }
 
+static void state_get_effective_resolution(struct wlr_output *output,
+		const struct wlr_output_state *state, int *width, int *height) {
+	*width = output->width;
+	*height = output->height;
+	if (state->committed & WLR_OUTPUT_STATE_MODE) {
+		if (state->mode_type == WLR_OUTPUT_STATE_MODE_FIXED) {
+			*width = state->mode->width;
+			*height = state->mode->height;
+		} else {
+			*width = state->custom_mode.width;
+			*height = state->custom_mode.height;
+		}
+	}
+	float scale = state->committed & WLR_OUTPUT_STATE_SCALE ?
+		state->scale : output->scale;
+	*width /= scale;
+	*height /= scale;
+}
+
 static bool apply_resolved_output_configs(struct matched_output_config *configs,
 		size_t configs_len, bool test_only, bool degrade_to_off) {
 	struct wlr_backend_output_state *states = calloc(configs_len, sizeof(*states));
@@ -1056,6 +1075,19 @@ static bool apply_resolved_output_configs(struct matched_output_config *configs,
 		};
 		struct wlr_scene_output *scene_output = cfg->output->scene_output;
 		struct wlr_output_state *state = &backend_state->base;
+
+		// The outputs have no position in the layout yet, they all overlap
+		if (cfg->output->inherited_frame && state->enabled) {
+			for (size_t i = 0; i < configs_len; i++) {
+				output_hide_inherited_frame(configs[i].output);
+			}
+			int width, height;
+			state_get_effective_resolution(cfg->output->wlr_output, state,
+				&width, &height);
+			output_place_inherited_frame(cfg->output,
+				scene_output->x, scene_output->y, width, height);
+		}
+
 		if (!wlr_scene_output_build_state(scene_output, state, &opts)) {
 			sway_log(SWAY_ERROR, "Building output state for '%s' failed",
 				backend_state->output->name);
@@ -1087,6 +1119,7 @@ static bool apply_resolved_output_configs(struct matched_output_config *configs,
 	for (size_t idx = 0; idx < configs_len; idx++) {
 		struct matched_output_config *cfg = &configs[idx];
 		output_update_position(cfg->output);
+		output_resize_inherited_frame(cfg->output);
 		arrange_layers(cfg->output);
 	}
 

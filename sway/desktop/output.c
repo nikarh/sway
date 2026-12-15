@@ -240,6 +240,10 @@ void output_configure_scene(struct sway_output *output,
 			buffer->filter_mode = get_scale_filter(output, buffer);
 		}
 
+		if (output && buffer == output->inherited_frame) {
+			opacity = output->inherited_frame_opacity;
+		}
+
 		wlr_scene_buffer_set_opacity(buffer, opacity);
 	} else if (node->type == WLR_SCENE_NODE_TREE) {
 		struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
@@ -429,6 +433,7 @@ void force_modeset(void) {
 }
 
 static void begin_destroy(struct sway_output *output) {
+	output_drop_inherited_frame(output);
 
 	wl_list_remove(&output->layout_destroy.link);
 	wl_list_remove(&output->destroy.link);
@@ -597,6 +602,7 @@ void handle_new_output(struct wl_listener *listener, void *data) {
 		sway_session_lock_add_output(server->session_lock.lock, output);
 	}
 
+	output_inherit_frame(output);
 	request_modeset();
 }
 

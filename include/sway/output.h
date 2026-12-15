@@ -38,6 +38,15 @@ struct sway_output {
 	// is black.
 	struct wlr_scene_rect *fullscreen_background;
 
+	// What was on the screen before sway, fades out once the wallpaper is mapped
+	struct wlr_scene_buffer *inherited_frame;
+	struct wl_event_source *inherited_frame_timer;
+	int64_t inherited_frame_fade_start; // ms, 0 before it starts
+	float inherited_frame_opacity;
+	int64_t inherited_frame_deadline; // ms
+	int64_t inherited_frame_hold_until; // ms
+	int inherited_frame_width, inherited_frame_height; // logical
+
 	struct wlr_output *wlr_output;
 	struct wlr_scene_output *scene_output;
 	struct sway_server *server;
@@ -81,6 +90,14 @@ struct sway_output_non_desktop {
 };
 
 struct sway_output *output_create(struct wlr_output *wlr_output);
+
+void output_inherit_frame(struct sway_output *output);
+void output_place_inherited_frame(struct sway_output *output,
+	int x, int y, int width, int height);
+void output_hide_inherited_frame(struct sway_output *output);
+void output_resize_inherited_frame(struct sway_output *output);
+void output_fade_inherited_frame(struct sway_output *output);
+void output_drop_inherited_frame(struct sway_output *output);
 
 void output_destroy(struct sway_output *output);
 

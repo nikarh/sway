@@ -283,6 +283,10 @@ static void handle_map(struct wl_listener *listener, void *data) {
 	struct wlr_layer_surface_v1 *layer_surface =
 				surface->scene->layer_surface;
 
+	if (layer_surface->current.layer == ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND) {
+		output_fade_inherited_frame(surface->output);
+	}
+
 	// focus on new surface
 	if (layer_surface->current.keyboard_interactive &&
 			(layer_surface->current.layer == ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY ||

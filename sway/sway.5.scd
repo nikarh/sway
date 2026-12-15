@@ -795,6 +795,11 @@ The default colors are:
 	options are equivalent to setting _smart_borders_ smart|no_gaps and
 	_hide_edge_borders_ none.
 
+*inherited_frame_fade* <ms>
+	At startup, what was on the screen before sway (the login screen) stays
+	until the wallpaper is there, then fades out over this many milliseconds.
+	0 switches without a fade. Default is 600.
+
 *input* <input_device> <input-subcommands...>
 	For details on input subcommands, see *sway-input*(5).
 
