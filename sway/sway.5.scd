@@ -800,6 +800,11 @@ The default colors are:
 	until the wallpaper is there, then fades out over this many milliseconds.
 	0 switches without a fade. Default is 600.
 
+*inherited_frame_timeout* <ms>
+	How long to wait for the wallpaper before fading out anyway. A login screen
+	that has no wallpaper of its own and replaces the boot splash needs enough
+	for its client to start. Default is 2000.
+
 *input* <input_device> <input-subcommands...>
 	For details on input subcommands, see *sway-input*(5).
 

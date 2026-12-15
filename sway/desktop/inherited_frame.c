@@ -22,8 +22,6 @@
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
-// In case the wallpaper never shows up
-#define INHERITED_FRAME_TIMEOUT_MS 2000
 // Output management clients (kanshi, shikane) can change the scale right after
 // the start. The fade pauses while the wallpaper is redrawn for it.
 #define INHERITED_FRAME_SETTLE_MS 150
@@ -185,18 +183,20 @@ void output_inherit_frame(struct sway_output *output) {
 		return;
 	}
 
-	// Above everything but a lock screen
+	// Above everything, also the black background of a lock screen. The first lock
+	// surface replaces it.
 	output->inherited_frame = wlr_scene_buffer_create(
 		root->layers.inherited_frame, buffer);
 	if (output->inherited_frame) {
 		struct wlr_fbox src = { crtc->x, crtc->y, crtc->width, crtc->height };
 		wlr_scene_buffer_set_source_box(output->inherited_frame, &src);
 		output->inherited_frame_opacity = 1;
-		output->inherited_frame_deadline = now_ms() + INHERITED_FRAME_TIMEOUT_MS;
+		output->inherited_frame_deadline = now_ms() + config->inherited_frame_timeout;
 		output->inherited_frame_timer = wl_event_loop_add_timer(
 			server.wl_event_loop, handle_timer, output);
+		// In case the wallpaper never shows up. 0 would disarm the timer
 		wl_event_source_timer_update(output->inherited_frame_timer,
-			INHERITED_FRAME_TIMEOUT_MS);
+			config->inherited_frame_timeout > 0 ? config->inherited_frame_timeout : 1);
 		sway_log(SWAY_INFO, "Inherited a %dx%d frame on %s",
 			crtc->width, crtc->height, wlr_output->name);
 	}

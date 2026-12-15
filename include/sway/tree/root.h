@@ -51,8 +51,8 @@ struct sway_root {
 		struct wlr_scene_tree *shell_overlay;
 		struct wlr_scene_tree *popup;
 		struct wlr_scene_tree *seat;
-		struct wlr_scene_tree *inherited_frame;
 		struct wlr_scene_tree *session_lock;
+		struct wlr_scene_tree *inherited_frame;
 	} layers;
 
 	// Includes disabled outputs
