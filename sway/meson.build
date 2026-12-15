@@ -17,6 +17,7 @@ sway_sources = files(
 
 	'desktop/idle_inhibit_v1.c',
 	'desktop/layer_shell.c',
+	'desktop/inherited_frame.c',
 	'desktop/output.c',
 	'desktop/tearing.c',
 	'desktop/transaction.c',
@@ -76,6 +77,7 @@ sway_sources = files(
 	'commands/max_render_time.c',
 	'commands/opacity.c',
 	'commands/include.c',
+	'commands/inherited_frame_fade.c',
 	'commands/input.c',
 	'commands/layout.c',
 	'commands/mode.c',

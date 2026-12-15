@@ -259,6 +259,7 @@ static void config_defaults(struct sway_config *config) {
 	config->xwayland = XWAYLAND_MODE_LAZY;
 
 	config->titlebar_border_thickness = 1;
+	config->inherited_frame_fade = 600;
 	config->titlebar_h_padding = 5;
 	config->titlebar_v_padding = 4;
 
