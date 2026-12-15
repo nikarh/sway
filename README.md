@@ -5,6 +5,37 @@
 sway is an [i3]-compatible [Wayland] compositor. Read the [FAQ]. Join the
 [IRC channel] \(#sway on irc.libera.chat).
 
+## This fork
+
+[sway](https://github.com/swaywm/sway) with one change: it fades from the login screen into the desktop. `main` is the
+latest sway release with my commits on top, not upstream's `master`, which needs an unreleased wlroots.
+
+**Why:** sway's first frame is always black, because the wallpaper comes from `swaybg`, which can only connect once
+sway is running. So there was a black flash after every login.
+
+**What it does:** at startup sway takes over the picture that is still on the screen, from the login screen or the boot
+splash, and shows it above everything except a lock screen. Once the wallpaper is there, or after 2 seconds, it fades
+out. If an output changes its size meanwhile, as kanshi or shikane do right after the start, the fade pauses until the
+wallpaper is redrawn.
+
+| In the config | |
+|---|---|
+| `inherited_frame_fade <ms>` | how long the fade takes, 600 by default, 0 to switch without one |
+
+**What it needs:** the previous picture has to survive until sway starts. The kernel replaces it with its console, once
+nothing has the GPU open any more or text is printed to the console. A service that keeps `/dev/dri/renderD128` open
+prevents the first, sending sway's output to the journal (`systemd-cat sway`) the second.
+
+**Installing on Arch:** `sway-nikarh-git` from [my pacman repository](https://github.com/nikarh/arch-repo).
+
+**Syncing with upstream:** for a new release, `1.13` here, the commits are rebased onto it, so `main` is force-pushed:
+
+```sh
+git fetch --tags upstream
+git rebase --onto 1.13 1.12 main
+git push --force-with-lease origin main
+```
+
 ## Release Signatures
 
 Releases are signed with [E88F5E48] and published [on GitHub][GitHub releases].
