@@ -18,9 +18,11 @@ It also turned the screen off and on again when it started right after the boot 
 `max bpc` from the kernel's 12 to 8, and the kernel does a full modeset whenever that property changes.
 
 **What it does:** at startup sway takes over the picture that is still on the screen, from the login screen or the boot
-splash, and shows it above everything until a lock screen (a login screen can be one) has drawn its first frame. Once the wallpaper is there, or after 2 seconds, it fades
-out. If an output changes its size meanwhile, as kanshi or shikane do right after the start, the fade pauses until the
-wallpaper is redrawn.
+splash. It stays above everything until a lock screen, which a login screen can be, has drawn its first frame. Without
+one it fades out once the wallpaper is there, or after 2 seconds. If an output changes its size meanwhile, as kanshi or
+shikane do right after the start, the fade pauses until the wallpaper is redrawn.
+
+The mouse pointer only shows up once it's used. It used to appear over that picture as soon as sway started.
 
 | In the config | |
 |---|---|

@@ -74,6 +74,7 @@ struct sway_cursor {
 
 	struct wl_event_source *hide_source;
 	bool hidden;
+	bool used; // hidden until then
 	// This field is just a cache of the field in seat_config in order to avoid
 	// costly seat_config lookups on every keypress. HIDE_WHEN_TYPING_DEFAULT
 	// indicates that there is no cached value.
