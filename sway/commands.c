@@ -74,6 +74,7 @@ static const struct cmd_handler handlers[] = {
 	{ "gaps", cmd_gaps },
 	{ "hide_edge_borders", cmd_hide_edge_borders },
 	{ "inherited_frame_fade", cmd_inherited_frame_fade },
+	{ "inherited_frame_timeout", cmd_inherited_frame_timeout },
 	{ "input", cmd_input },
 	{ "mode", cmd_mode },
 	{ "mouse_warping", cmd_mouse_warping },

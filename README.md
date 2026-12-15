@@ -7,28 +7,43 @@ sway is an [i3]-compatible [Wayland] compositor. Read the [FAQ]. Join the
 
 ## This fork
 
-[sway](https://github.com/swaywm/sway) with one change: it fades from the login screen into the desktop. `main` is the
-latest sway release with my commits on top, not upstream's `master`, which needs an unreleased wlroots.
+[sway](https://github.com/swaywm/sway) that takes over the screen without a flicker: from the boot splash to the login
+screen, and from the login screen to the desktop. `main` is the latest sway release with my commits on top, not
+upstream's `master`, which needs an unreleased wlroots.
 
 **Why:** sway's first frame is always black, because the wallpaper comes from `swaybg`, which can only connect once
 sway is running. So there was a black flash after every login.
 
+It also turned the screen off and on again when it started right after the boot splash. wlroots lowers the connector's
+`max bpc` from the kernel's 12 to 8, and the kernel does a full modeset whenever that property changes.
+
 **What it does:** at startup sway takes over the picture that is still on the screen, from the login screen or the boot
-splash, and shows it above everything except a lock screen. Once the wallpaper is there, or after 2 seconds, it fades
+splash, and shows it above everything until a lock screen (a login screen can be one) has drawn its first frame. Once the wallpaper is there, or after 2 seconds, it fades
 out. If an output changes its size meanwhile, as kanshi or shikane do right after the start, the fade pauses until the
 wallpaper is redrawn.
 
 | In the config | |
 |---|---|
 | `inherited_frame_fade <ms>` | how long the fade takes, 600 by default, 0 to switch without one |
+| `inherited_frame_timeout <ms>` | how long to wait for the wallpaper, 2000 by default. A login screen needs more: its client has to start before the splash fades |
 
 **What it needs:** the previous picture has to survive until sway starts. The kernel replaces it with its console, once
 nothing has the GPU open any more or text is printed to the console. A service that keeps `/dev/dri/renderD128` open
 prevents the first, sending sway's output to the journal (`systemd-cat sway`) the second.
 
+Plymouth's picture goes away when plymouthd exits, also with `--retain-splash`. So run `plymouth deactivate` before
+sway, and `plymouth quit --retain-splash` from an `exec` in sway's config or after it (as root): by then sway has drawn
+its first frame.
+
+**wlroots:** built in, from `subprojects/wlroots.wrap`, with one patch in `subprojects/packagefiles`: an output that is
+already on keeps its `max bpc` until it's turned off. Without the subproject (`meson subprojects download`),
+sway builds with the system's wlroots, and the screen goes off for a moment after the boot splash.
+
 **Installing on Arch:** `sway-nikarh-git` from [my pacman repository](https://github.com/nikarh/arch-repo).
 
-**Syncing with upstream:** for a new release, `1.13` here, the commits are rebased onto it, so `main` is force-pushed:
+**Syncing with upstream:** for a new release, `1.13` here, the commits are rebased onto it, so `main` is force-pushed.
+`revision` in `subprojects/wlroots.wrap` needs an update for every wlroots release too, it doesn't come with the
+system's package.
 
 ```sh
 git fetch --tags upstream

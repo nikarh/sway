@@ -61,6 +61,7 @@ static void refocus_output(struct sway_session_lock_output *output) {
 
 static void handle_surface_map(struct wl_listener *listener, void *data) {
 	struct sway_session_lock_output *surf = wl_container_of(listener, surf, surface_map);
+	output_drop_inherited_frame(surf->output);
 	if (surf->lock->focused == NULL) {
 		focus_surface(surf->lock, surf->surface->surface);
 	}

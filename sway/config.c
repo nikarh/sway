@@ -260,6 +260,7 @@ static void config_defaults(struct sway_config *config) {
 
 	config->titlebar_border_thickness = 1;
 	config->inherited_frame_fade = 600;
+	config->inherited_frame_timeout = 2000;
 	config->titlebar_h_padding = 5;
 	config->titlebar_v_padding = 4;
 
