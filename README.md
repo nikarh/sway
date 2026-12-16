@@ -24,6 +24,9 @@ shikane do right after the start, the fade pauses until the wallpaper is redrawn
 
 The mouse pointer only shows up once it's used. It used to appear over that picture as soon as sway started.
 
+`swaymsg reload` also finds fonts that were installed or removed since sway started. The titlebars used to keep the
+replacement font until the next login.
+
 | In the config | |
 |---|---|
 | `inherited_frame_fade <ms>` | how long the fade takes, 600 by default, 0 to switch without one |
