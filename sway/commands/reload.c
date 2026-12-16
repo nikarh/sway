@@ -1,3 +1,5 @@
+#include <fontconfig/fontconfig.h>
+#include <pango/pangocairo.h>
 #include <string.h>
 #include "sway/commands.h"
 #include "sway/config.h"
@@ -12,6 +14,16 @@ static void title_bar_update_iterator(struct sway_container *con, void *data) {
 	container_update_title_bar(con);
 }
 
+// Fontconfig reads the installed fonts once, and pango remembers which of them
+// it picked. Start over, so that fonts installed since then are found.
+static void reload_fonts(void) {
+	if (!FcInitReinitialize()) {
+		sway_log(SWAY_ERROR, "Failed to reload the installed fonts");
+		return;
+	}
+	pango_cairo_font_map_set_default(NULL);
+}
+
 static void do_reload(void *data) {
 	// store bar ids to check against new bars for barconfig_update events
 	list_t *bar_ids = create_list();
@@ -24,6 +36,9 @@ static void do_reload(void *data) {
 	if (config->user_config_path) {
 		path = config->current_config_path;
 	}
+
+	// The config measures the font
+	reload_fonts();
 
 	if (!load_main_config(path, true, false)) {
 		sway_log(SWAY_ERROR, "Error(s) reloading config");
