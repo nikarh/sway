@@ -1088,7 +1088,20 @@ static bool apply_resolved_output_configs(struct matched_output_config *configs,
 				scene_output->x, scene_output->y, width, height);
 		}
 
-		if (!wlr_scene_output_build_state(scene_output, state, &opts)) {
+		struct wlr_scene_rect *cover = NULL;
+		if (state->enabled) {
+			int width, height;
+			state_get_effective_resolution(cfg->output->wlr_output, state,
+				&width, &height);
+			cover = session_lock_cover_area(scene_output->x, scene_output->y,
+				width, height);
+		}
+
+		bool built = wlr_scene_output_build_state(scene_output, state, &opts);
+		if (cover) {
+			wlr_scene_node_destroy(&cover->node);
+		}
+		if (!built) {
 			sway_log(SWAY_ERROR, "Building output state for '%s' failed",
 				backend_state->output->name);
 			goto out;

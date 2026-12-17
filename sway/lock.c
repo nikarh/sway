@@ -10,6 +10,7 @@
 #include "sway/layers.h"
 #include "sway/output.h"
 #include "sway/server.h"
+#include "sway/tree/root.h"
 #include "sway/lock.h"
 #include "sway/desktop/transaction.h"
 
@@ -176,8 +177,32 @@ void arrange_locks(void) {
 
 	struct sway_session_lock_output *lock_output;
 	wl_list_for_each(lock_output, &server.session_lock.lock->outputs, link) {
+		struct sway_output *output = lock_output->output;
+		if (output->enabled) {
+			// The transaction does this too, but it may wait for clients first
+			struct wlr_scene_node *node = &output->layers.session_lock->node;
+			wlr_scene_node_reparent(node, root->layers.session_lock);
+			wlr_scene_node_set_position(node, output->lx, output->ly);
+		}
 		lock_output_reconfigure(lock_output);
 	}
+}
+
+struct wlr_scene_rect *session_lock_cover_area(int x, int y, int width, int height) {
+	if (server.session_lock.lock == NULL) {
+		return NULL;
+	}
+	struct wlr_scene_rect *rect = wlr_scene_rect_create(root->layers.session_lock,
+		width, height, (float[4]){ 0.f, 0.f, 0.f, 1.f });
+	// Better no sway than the desktop of a locked session
+	if (rect == NULL) {
+		sway_log(SWAY_ERROR, "aborting: failed to cover an output while locked");
+		abort();
+	}
+	wlr_scene_node_set_position(&rect->node, x, y);
+	// Not over lock screens that are there already
+	wlr_scene_node_lower_to_bottom(&rect->node);
+	return rect;
 }
 
 static void handle_new_surface(struct wl_listener *listener, void *data) {
