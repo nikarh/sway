@@ -3,6 +3,8 @@
 #include <stdbool.h>
 
 struct sway_view;
+struct wl_client;
+struct wl_display;
 struct swaynag_instance;
 
 /**
@@ -13,6 +15,12 @@ struct swaynag_instance;
 void permissions_load(struct swaynag_instance *swaynag);
 
 void permissions_finish(void);
+
+/** Remembers who connects, so it has to be there before the first client */
+void permissions_init(struct wl_display *display);
+
+/** May this client lock the session? */
+bool permissions_client_may_lock(const struct wl_client *client);
 
 /** Is this app_id or X11 class hidden from captures? */
 bool permissions_hide_window(const char *app_id);

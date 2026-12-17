@@ -27,6 +27,11 @@ change.
 	window org.keepassxc.KeePassXC {
 		deny capture
 	}
+
+	# Nothing else can show a lock screen and ask for the password
+	profile hyprlock {
+		allow lock
+	}
 	```
 
 Rules end with the line or a semicolon, comments start with #. A name with
@@ -37,6 +42,23 @@ spaces goes in double quotes.
 	screenshots, recordings and shared screens. That includes their menus, and
 	captures of only that window. What covers the window stays visible, unless it
 	is transparent. The titlebar that sway draws isn't hidden. *swaymsg -t get_tree* lists the names.
+
+*profile* <name> { allow lock }
+	Only programs with this AppArmor profile can lock the session, all others don't
+	get *ext_session_lock_manager_v1*. Without such a rule every program can.
+
+	The profile has to be enforced, and has to be the only one of the program.
+	Sway reads it when the program connects. The program also has to be in the mount
+	namespace of sway: in one of its own, any program can put a file at the path that
+	the profile belongs to.
+
+	The profile has to keep code of others out, so switch to it with *Px*, and only
+	allow *m* for files of root. Other programs must not be able to *ptrace* it.
+
+	Programs without any profile can lock too. So there's still a lock screen when
+	AppArmor is off or its profiles didn't load. The same goes for all programs when
+	this file has an error at the start of sway. For the rule to have an effect, the
+	programs of the session need a profile that they can't leave.
 
 # SEE ALSO
 

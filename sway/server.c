@@ -145,6 +145,10 @@ static bool filter_global(const struct wl_client *client,
 	const struct wlr_security_context_v1_state *security_context =
 		wlr_security_context_manager_v1_lookup_client(
 		server.security_context_manager_v1, (struct wl_client *)client);
+	if (global == server.session_lock.manager->global &&
+			!permissions_client_may_lock(client)) {
+		return false;
+	}
 	if (is_privileged(global)) {
 		return security_context == NULL;
 	}
@@ -252,6 +256,7 @@ bool server_init(struct sway_server *server) {
 	}
 	server->wl_event_loop = wl_display_get_event_loop(server->wl_display);
 
+	permissions_init(server->wl_display);
 	wl_display_set_global_filter(server->wl_display, filter_global, NULL);
 	wl_display_set_default_max_buffer_size(server->wl_display, 1024 * 1024);
 

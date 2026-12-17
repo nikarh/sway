@@ -385,6 +385,9 @@ if part("file"):
     c, i = s.cap("ext")
     check("an error on reload keeps the rules", n(c, RED) == 0 and n(c, GRN) > 1000, c.most_common(4))
     s.stop()
+    s, c, l = start(HIDE + "profile hyprlock {\n allow lock\n}\n")
+    check("with a rule for the lock screen", n(c, RED) == 0 and n(c, GRN) > 1000 and not l, l)
+    s.stop()
     s, c, l = start(
         '# comment\n\nwindow "org.keepassxc.KeePassXC" { deny capture; } # end\nwindow b\t{\n\n  deny capture # x\n}'
     )

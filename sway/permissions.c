@@ -1,11 +1,15 @@
+#define _GNU_SOURCE // SO_PEERSEC, SO_PEERPIDFD
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <wayland-server-core.h>
 #include "sway/permissions.h"
 #include "sway/config.h"
 #include "sway/swaynag.h"
@@ -20,6 +24,7 @@
 
 struct permissions {
 	list_t *hidden_windows; // char *, app_id or X11 class
+	list_t *lockers; // char *, AppArmor profiles. Anyone may lock if it's empty
 	bool hide_all; // there are rules, but they can't be read
 };
 
@@ -31,6 +36,7 @@ static struct permissions *permissions_create(void) {
 		sway_abort("Unable to allocate the permissions");
 	}
 	rules->hidden_windows = create_list();
+	rules->lockers = create_list();
 	return rules;
 }
 
@@ -39,6 +45,7 @@ static void permissions_destroy(struct permissions *rules) {
 		return;
 	}
 	list_free_items_and_destroy(rules->hidden_windows);
+	list_free_items_and_destroy(rules->lockers);
 	free(rules);
 }
 
@@ -123,11 +130,14 @@ static void report(struct swaynag_instance *swaynag, int line, const char *error
 }
 
 static char *parse_block(struct parser *parser, struct permissions *rules) {
-	if (strcmp(parser->word, "window") != 0) {
-		return format_str("expected \"window\", not \"%s\"", parser->word);
+	bool window = strcmp(parser->word, "window") == 0;
+	if (!window && strcmp(parser->word, "profile") != 0) {
+		return format_str("expected \"window\" or \"profile\", not \"%s\"",
+			parser->word);
 	}
 	if (next_token(parser) != TOKEN_WORD) {
-		return strdup("expected the app_id of the window");
+		return format_str("expected the %s", window ?
+			"app_id of the window" : "name of the AppArmor profile");
 	}
 	char *name = strdup(parser->word);
 	if (name == NULL) {
@@ -140,7 +150,9 @@ static char *parse_block(struct parser *parser, struct permissions *rules) {
 		goto out;
 	}
 
-	// There's only one rule so far
+	// Each kind has one rule so far
+	const char *verb = window ? "deny" : "allow";
+	const char *what = window ? "capture" : "lock";
 	while (true) {
 		enum token_type token = next_word_or_brace(parser);
 		if (token == TOKEN_CLOSE) {
@@ -150,13 +162,14 @@ static char *parse_block(struct parser *parser, struct permissions *rules) {
 			error = format_str("expected } at the end of %s", name);
 			goto out;
 		}
-		if (strcmp(parser->word, "deny") != 0 || next_token(parser) != TOKEN_WORD ||
-				strcmp(parser->word, "capture") != 0) {
-			error = strdup("a window can only have \"deny capture\"");
+		if (strcmp(parser->word, verb) != 0 || next_token(parser) != TOKEN_WORD ||
+				strcmp(parser->word, what) != 0) {
+			error = format_str("a %s can only have \"%s %s\"",
+				window ? "window" : "profile", verb, what);
 			goto out;
 		}
 
-		list_add(rules->hidden_windows, strdup(name));
+		list_add(window ? rules->hidden_windows : rules->lockers, strdup(name));
 
 		const char *before = parser->pos;
 		token = next_token(parser);
@@ -237,7 +250,7 @@ void permissions_load(struct swaynag_instance *swaynag) {
 			break;
 		}
 		error = token == TOKEN_WORD ? parse_block(&parser, rules) :
-			strdup("expected \"window\"");
+			strdup("expected \"window\" or \"profile\"");
 	}
 
 	if (error != NULL) {
@@ -277,4 +290,105 @@ bool permissions_hide_window(const char *app_id) {
 		}
 	}
 	return permissions->hide_all;
+}
+
+// What is known about a client since it connected
+struct client_identity {
+	char label[256]; // of AppArmor with its mode, empty without one
+	bool same_mounts;
+	struct wl_listener destroy;
+};
+
+static void handle_client_destroy(struct wl_listener *listener, void *data) {
+	struct client_identity *identity = wl_container_of(listener, identity, destroy);
+	wl_list_remove(&identity->destroy.link);
+	free(identity);
+}
+
+// AppArmor goes by path. In a mount namespace of its own any program can put a
+// file at the path of a trusted one, and gets its label. It can't come back from
+// there, so the label only counts for a client that sees the same files as sway.
+static bool has_same_mounts(int fd, pid_t pid) {
+#ifdef __linux__
+	int pidfd = -1;
+	socklen_t length = sizeof(pidfd);
+	if (getsockopt(fd, SOL_SOCKET, SO_PEERPIDFD, &pidfd, &length) != 0) {
+		return false;
+	}
+	char path[64];
+	snprintf(path, sizeof(path), "/proc/%d/ns/mnt", (int)pid);
+	struct stat own, theirs;
+	bool same = stat("/proc/self/ns/mnt", &own) == 0 && stat(path, &theirs) == 0 &&
+		own.st_dev == theirs.st_dev && own.st_ino == theirs.st_ino;
+	// Readable once it has exited. Then the pid may have been someone else's
+	struct pollfd exited = { .fd = pidfd, .events = POLLIN };
+	same = same && poll(&exited, 1, 0) == 0;
+	close(pidfd);
+	return same;
+#else
+	return false;
+#endif
+}
+
+static void handle_client_created(struct wl_listener *listener, void *data) {
+	struct wl_client *client = data;
+	struct client_identity *identity = calloc(1, sizeof(*identity));
+	if (identity == NULL) {
+		return; // it may not lock then
+	}
+	// Both as of the moment it connected: the path of the process or its label now
+	// prove nothing, it can connect and start a trusted program afterwards
+	int fd = wl_client_get_fd(client);
+#ifdef __linux__
+	socklen_t length = sizeof(identity->label) - 1;
+	if (getsockopt(fd, SOL_SOCKET, SO_PEERSEC, identity->label, &length) != 0) {
+		identity->label[0] = '\0';
+	}
+#endif
+	identity->label[strcspn(identity->label, "\n")] = '\0';
+
+	pid_t pid;
+	wl_client_get_credentials(client, &pid, NULL, NULL);
+	identity->same_mounts = has_same_mounts(fd, pid);
+
+	identity->destroy.notify = handle_client_destroy;
+	wl_client_add_destroy_listener(client, &identity->destroy);
+}
+
+static struct wl_listener client_created = {
+	.notify = handle_client_created,
+};
+
+void permissions_init(struct wl_display *display) {
+	wl_display_add_client_created_listener(display, &client_created);
+}
+
+bool permissions_client_may_lock(const struct wl_client *client) {
+	if (permissions == NULL || permissions->lockers->length == 0) {
+		return true;
+	}
+	struct wl_listener *listener = wl_client_get_destroy_listener(
+		(struct wl_client *)client, handle_client_destroy);
+	if (listener == NULL) {
+		return false;
+	}
+	struct client_identity *identity = wl_container_of(listener, identity, destroy);
+	// Without AppArmor, or without the profiles, it's better to have a lock screen
+	// than none. A program that has a profile can't get rid of it.
+	if (identity->label[0] == '\0' || strcmp(identity->label, "unconfined") == 0) {
+		return true;
+	}
+	if (!identity->same_mounts) {
+		return false;
+	}
+	for (int i = 0; i < permissions->lockers->length; ++i) {
+		const char *name = permissions->lockers->items[i];
+		size_t length = strlen(name);
+		// The whole label. It's longer for a program with several profiles
+		if (strncmp(identity->label, name, length) == 0 &&
+				strcmp(identity->label + length, " (enforce)") == 0) {
+			return true;
+		}
+	}
+	return false;
 }

@@ -9,6 +9,7 @@
 #include "sway/input/seat.h"
 #include "sway/layers.h"
 #include "sway/output.h"
+#include "sway/permissions.h"
 #include "sway/server.h"
 #include "sway/tree/root.h"
 #include "sway/lock.h"
@@ -387,6 +388,13 @@ static void handle_abandon(struct wl_listener *listener, void *data) {
 static void handle_session_lock(struct wl_listener *listener, void *data) {
 	struct wlr_session_lock_v1 *lock = data;
 	struct wl_client *client = wl_resource_get_client(lock->resource);
+
+	// It isn't offered to others, but the rules can change after they got it
+	if (!permissions_client_may_lock(client)) {
+		sway_log(SWAY_ERROR, "This program may not lock the session");
+		wlr_session_lock_v1_destroy(lock);
+		return;
+	}
 
 	bool was_locked = server.session_lock.lock != NULL;
 	if (was_locked) {

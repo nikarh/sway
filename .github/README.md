@@ -10,6 +10,7 @@ It's based on the latest sway **release**, now 1.12, not on upstream's `master`.
 |---|---|
 | [Hidden windows](#hidden-windows) | a password manager is black in screenshots and shared screens |
 | [Permissions in a file of root](#permissions-in-a-file-of-root) | no program can change its own rights |
+| [Only one lock screen](#only-one-lock-screen) | no other program can lock the session and ask for the password |
 | [A lock screen that fades](#a-lock-screen-that-fades) | from the live desktop and back, without a screenshot |
 | [No flicker at the start](#no-flicker-at-the-start) | boot splash, login screen and desktop fade into each other |
 | [`env_file`](#env_file) | variables for programs, without a script at the login |
@@ -54,6 +55,50 @@ it. Sway reads it at the start and with `reload`.
 
 **What it doesn't do:** a program can still start KeePassXC inside another compositor, or draw a window that looks like
 it. Every program can also still read the clipboard, type and press keys. Rules for those are the next thing I want to add.
+
+## Only one lock screen
+
+**Why:** any program can lock the session, and what it shows then is the lock screen. Mine could be replaced by one that
+looks the same and keeps the password.
+
+```
+# /etc/sway/permissions
+profile hyprlock {
+    allow lock
+}
+```
+
+Only a program with the AppArmor profile `hyprlock` can lock the session then. The path of a program wouldn't do:
+
+- `LD_PRELOAD` loads other code into the real one. AppArmor's `Px` prevents that.
+- A program can connect to sway first and then turn into `/usr/bin/hyprlock`. So what counts is the label that the kernel
+  recorded for the connection.
+- In a mount namespace of its own, a program can put its own file at `/usr/bin/hyprlock` and gets the label. So sway also
+  checks that the program sees the same file system as itself.
+
+It takes a profile for the whole session too, which its programs can't leave. Programs without any profile can still
+lock, so that there's a lock screen when AppArmor is off. The least that is needed:
+
+```
+# The session starts in this one, such as with AppArmorProfile=session in greetd.service and user@.service
+profile session flags=(attach_disconnected) {
+  /{,**} rwlkm, capability, network, unix, dbus, mount, umount, pivot_root, userns, signal, ptrace,
+  /{,**} ix,
+  /usr/bin/hyprlock Px -> hyprlock,
+  deny ptrace trace peer=hyprlock,
+  deny signal send set=(usr1) peer=hyprlock,    # unlocks it
+}
+profile hyprlock flags=(attach_disconnected.path=/disconnected) {
+  /{,**} rwlkm, capability, network, unix, dbus, signal, ptrace,
+  /{,**} px -> session,                         # the commands in its config
+  /usr/bin/unix_chkpwd ix,
+  deny /{[^u],u[^s],us[^r],usr[^/]}** m,        # no code from outside of /usr
+}
+```
+
+**What it doesn't do:** a normal window in fullscreen can look like the lock screen. But it can't lock, so sway's key
+bindings still work over it. Pressing the one that locks before typing the password brings up the real lock screen. With
+`bindsym --inhibited` no window can turn it off.
 
 ## A lock screen that fades
 
