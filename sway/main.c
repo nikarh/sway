@@ -16,6 +16,7 @@
 #include <wlr/version.h>
 #include "sway/commands.h"
 #include "sway/config.h"
+#include "sway/permissions.h"
 #include "sway/server.h"
 #include "sway/swaynag.h"
 #include "sway/desktop/transaction.h"
@@ -404,6 +405,7 @@ shutdown:
 
 	free(config_path);
 	free_config(config);
+	permissions_finish();
 
 	if (nag_gpu.client != NULL) {
 		wl_client_destroy(nag_gpu.client);

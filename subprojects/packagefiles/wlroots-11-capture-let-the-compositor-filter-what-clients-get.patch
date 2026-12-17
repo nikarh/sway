@@ -1,0 +1,210 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: t <t@t>
+Date: Thu, 17 Dec 2026 17:29:50 +0200
+Subject: [PATCH] capture: let the compositor filter what clients get
+
+One hook for wlr-screencopy, ext-image-copy-capture and wlr-export-dmabuf, so
+that a compositor can black out a window in all of them, depending on the
+client.
+---
+ include/wlr/types/wlr_capture_filter.h     | 39 ++++++++++++++++++++++
+ types/ext_image_capture_source_v1/output.c | 12 ++++++-
+ types/meson.build                          |  1 +
+ types/wlr_capture_filter.c                 | 15 +++++++++
+ types/wlr_export_dmabuf_v1.c               |  7 +++-
+ types/wlr_screencopy_v1.c                  | 20 +++++++----
+ 6 files changed, 86 insertions(+), 8 deletions(-)
+ create mode 100644 include/wlr/types/wlr_capture_filter.h
+ create mode 100644 types/wlr_capture_filter.c
+
+diff --git a/include/wlr/types/wlr_capture_filter.h b/include/wlr/types/wlr_capture_filter.h
+new file mode 100644
+index 00000000..24934e80
+--- /dev/null
++++ b/include/wlr/types/wlr_capture_filter.h
+@@ -0,0 +1,39 @@
++/*
++ * This is an unstable interface of wlroots. No guarantees are made regarding the
++ * future consistency of this API.
++ */
++#ifndef WLR_USE_UNSTABLE
++#error "Add -DWLR_USE_UNSTABLE to enable unstable wlroots features"
++#endif
++
++#ifndef WLR_TYPES_WLR_CAPTURE_FILTER_H
++#define WLR_TYPES_WLR_CAPTURE_FILTER_H
++
++#include <wayland-server-core.h>
++#include <wlr/types/wlr_buffer.h>
++#include <wlr/types/wlr_output.h>
++
++/**
++ * Decides what a client gets when it captures an output, whichever protocol it
++ * uses: wlr-screencopy, ext-image-copy-capture or wlr-export-dmabuf.
++ *
++ * Called while the output is being committed, with the buffer it now shows.
++ * Returns a locked buffer of the same size: this one, or another one to hand
++ * out in its place. NULL makes the capture fail.
++ */
++typedef struct wlr_buffer *(*wlr_capture_filter_func_t)(
++	struct wlr_output *output, struct wlr_buffer *buffer,
++	struct wl_client *client);
++
++/**
++ * Set the filter for all outputs. NULL, the default, hands out everything.
++ */
++void wlr_capture_set_filter(wlr_capture_filter_func_t filter);
++
++/**
++ * Used by the capture protocols. The returned buffer must be unlocked.
++ */
++struct wlr_buffer *wlr_capture_filter_buffer(struct wlr_output *output,
++	struct wlr_buffer *buffer, struct wl_client *client);
++
++#endif
+diff --git a/types/ext_image_capture_source_v1/output.c b/types/ext_image_capture_source_v1/output.c
+index 0e3a5782..af24215a 100644
+--- a/types/ext_image_capture_source_v1/output.c
++++ b/types/ext_image_capture_source_v1/output.c
+@@ -3,6 +3,7 @@
+ #include <wlr/interfaces/wlr_ext_image_capture_source_v1.h>
+ #include <wlr/interfaces/wlr_output.h>
+ #include <wlr/render/swapchain.h>
++#include <wlr/types/wlr_capture_filter.h>
+ #include <wlr/types/wlr_ext_image_capture_source_v1.h>
+ #include <wlr/types/wlr_ext_image_copy_capture_v1.h>
+ #include <wlr/types/wlr_output.h>
+@@ -85,11 +86,20 @@ static void output_source_copy_frame(struct wlr_ext_image_capture_source_v1 *bas
+ 	struct wlr_ext_output_image_capture_source_v1_frame_event *event =
+ 		wl_container_of(base_event, event, base);
+ 
++	struct wlr_buffer *buffer = wlr_capture_filter_buffer(source->output,
++		event->buffer, wl_resource_get_client(frame->resource));
++	if (buffer == NULL) {
++		wlr_ext_image_copy_capture_frame_v1_fail(frame,
++			EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN);
++		return;
++	}
++
+ 	if (wlr_ext_image_copy_capture_frame_v1_copy_buffer(frame,
+-			event->buffer, source->output->renderer)) {
++			buffer, source->output->renderer)) {
+ 		wlr_ext_image_copy_capture_frame_v1_ready(frame,
+ 			source->output->transform, &event->when);
+ 	}
++	wlr_buffer_unlock(buffer);
+ }
+ 
+ static struct wlr_ext_image_capture_source_v1_cursor *output_source_get_pointer_cursor(
+diff --git a/types/meson.build b/types/meson.build
+index 26958f04..3a46f7dc 100644
+--- a/types/meson.build
++++ b/types/meson.build
+@@ -40,6 +40,7 @@ wlr_files += files(
+ 	'wlr_alpha_modifier_v1.c',
+ 	'wlr_color_management_v1.c',
+ 	'wlr_color_representation_v1.c',
++	'wlr_capture_filter.c',
+ 	'wlr_compositor.c',
+ 	'wlr_content_type_v1.c',
+ 	'wlr_cursor.c',
+diff --git a/types/wlr_capture_filter.c b/types/wlr_capture_filter.c
+new file mode 100644
+index 00000000..9f9b96eb
+--- /dev/null
++++ b/types/wlr_capture_filter.c
+@@ -0,0 +1,15 @@
++#include <wlr/types/wlr_capture_filter.h>
++
++static wlr_capture_filter_func_t capture_filter = NULL;
++
++void wlr_capture_set_filter(wlr_capture_filter_func_t filter) {
++	capture_filter = filter;
++}
++
++struct wlr_buffer *wlr_capture_filter_buffer(struct wlr_output *output,
++		struct wlr_buffer *buffer, struct wl_client *client) {
++	if (capture_filter == NULL) {
++		return wlr_buffer_lock(buffer);
++	}
++	return capture_filter(output, buffer, client);
++}
+diff --git a/types/wlr_export_dmabuf_v1.c b/types/wlr_export_dmabuf_v1.c
+index 4e629dcf..1f954cf2 100644
+--- a/types/wlr_export_dmabuf_v1.c
++++ b/types/wlr_export_dmabuf_v1.c
+@@ -3,6 +3,7 @@
+ #include <unistd.h>
+ #include <wlr/interfaces/wlr_output.h>
+ #include <wlr/render/dmabuf.h>
++#include <wlr/types/wlr_capture_filter.h>
+ #include <wlr/types/wlr_export_dmabuf_v1.h>
+ #include <wlr/util/log.h>
+ #include "wlr-export-dmabuf-unstable-v1-protocol.h"
+@@ -64,8 +65,11 @@ static void frame_output_handle_commit(struct wl_listener *listener,
+ 	wl_list_remove(&frame->output_commit.link);
+ 	wl_list_init(&frame->output_commit.link);
+ 
++	struct wlr_buffer *buffer = wlr_capture_filter_buffer(frame->output,
++		event->state->buffer, wl_resource_get_client(frame->resource));
+ 	struct wlr_dmabuf_attributes attribs = {0};
+-	if (!wlr_buffer_get_dmabuf(event->state->buffer, &attribs)) {
++	if (buffer == NULL || !wlr_buffer_get_dmabuf(buffer, &attribs)) {
++		wlr_buffer_unlock(buffer);
+ 		zwlr_export_dmabuf_frame_v1_send_cancel(frame->resource,
+ 			ZWLR_EXPORT_DMABUF_FRAME_V1_CANCEL_REASON_TEMPORARY);
+ 		frame_destroy(frame);
+@@ -84,6 +88,7 @@ static void frame_output_handle_commit(struct wl_listener *listener,
+ 		zwlr_export_dmabuf_frame_v1_send_object(frame->resource, i,
+ 			attribs.fd[i], size, attribs.offset[i], attribs.stride[i], i);
+ 	}
++	wlr_buffer_unlock(buffer);
+ 
+ 	time_t tv_sec = event->when.tv_sec;
+ 	uint32_t tv_sec_hi = (sizeof(tv_sec) > 4) ? tv_sec >> 32 : 0;
+diff --git a/types/wlr_screencopy_v1.c b/types/wlr_screencopy_v1.c
+index 9674da16..510c6f5d 100644
+--- a/types/wlr_screencopy_v1.c
++++ b/types/wlr_screencopy_v1.c
+@@ -5,6 +5,7 @@
+ #include <wlr/render/allocator.h>
+ #include <wlr/render/swapchain.h>
+ #include <wlr/render/wlr_renderer.h>
++#include <wlr/types/wlr_capture_filter.h>
+ #include <wlr/types/wlr_screencopy_v1.h>
+ #include <wlr/backend.h>
+ #include <wlr/util/box.h>
+@@ -317,20 +318,27 @@ static void frame_handle_output_commit(struct wl_listener *listener,
+ 		goto err;
+ 	}
+ 
++	src_buffer = wlr_capture_filter_buffer(output, src_buffer,
++		wl_resource_get_client(frame->resource));
++	if (src_buffer == NULL) {
++		goto err;
++	}
++
++	bool ok;
+ 	switch (frame->buffer_cap) {
+ 	case WLR_BUFFER_CAP_DMABUF:
+-		if (!frame_dma_copy(frame, src_buffer)) {
+-			goto err;
+-		}
++		ok = frame_dma_copy(frame, src_buffer);
+ 		break;
+ 	case WLR_BUFFER_CAP_DATA_PTR:
+-		if (!frame_shm_copy(frame, src_buffer)) {
+-			goto err;
+-		}
++		ok = frame_shm_copy(frame, src_buffer);
+ 		break;
+ 	default:
+ 		abort(); // unreachable
+ 	}
++	wlr_buffer_unlock(src_buffer);
++	if (!ok) {
++		goto err;
++	}
+ 
+ 	zwlr_screencopy_frame_v1_send_flags(frame->resource, 0);
+ 	frame_send_damage(frame);

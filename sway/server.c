@@ -60,6 +60,7 @@
 #include "sway/desktop/idle_inhibit_v1.h"
 #include "sway/input/input-manager.h"
 #include "sway/output.h"
+#include "sway/permissions.h"
 #include "sway/server.h"
 #include "sway/input/cursor.h"
 #include "sway/tree/root.h"
@@ -498,6 +499,8 @@ bool server_init(struct sway_server *server) {
 		sway_log(SWAY_INFO, "VR will not be available");
 	}
 #endif
+
+	capture_filter_init();
 
 	server->export_dmabuf_manager_v1 = wlr_export_dmabuf_manager_v1_create(server->wl_display);
 	if (!server->export_dmabuf_manager_v1) {

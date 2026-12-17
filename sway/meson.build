@@ -1,6 +1,7 @@
 sway_sources = files(
 	'commands.c',
 	'config.c',
+	'permissions.c',
 	'criteria.c',
 	'decoration.c',
 	'ipc-json.c',
@@ -18,6 +19,7 @@ sway_sources = files(
 	'desktop/idle_inhibit_v1.c',
 	'desktop/layer_shell.c',
 	'desktop/inherited_frame.c',
+	'desktop/capture.c',
 	'desktop/output.c',
 	'desktop/tearing.c',
 	'desktop/transaction.c',

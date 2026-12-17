@@ -19,6 +19,7 @@
 #include "sway/input/input-manager.h"
 #include "sway/input/seat.h"
 #include "sway/input/switch.h"
+#include "sway/permissions.h"
 #include "sway/commands.h"
 #include "sway/config.h"
 #include "sway/criteria.h"
@@ -515,6 +516,8 @@ bool load_main_config(const char *file, bool is_active, bool validating) {
 		config = old_config;
 		return success;
 	}
+
+	permissions_load(&config->swaynag_config_errors);
 
 	// Only really necessary if not explicitly `font` is set in the config.
 	config_update_font_height();

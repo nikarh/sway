@@ -1135,5 +1135,5 @@ The following attributes may be matched with:
 
 # SEE ALSO
 
-*sway*(1) *sway-input*(5) *sway-output*(5) *sway-bar*(5) *sway-ipc*(7)
+*sway*(1) *sway-input*(5) *sway-output*(5) *sway-permissions*(5) *sway-bar*(5) *sway-ipc*(7)
 *pcre2pattern*(3) *pcre2syntax*(3)

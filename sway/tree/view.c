@@ -26,6 +26,7 @@
 #include "sway/input/cursor.h"
 #include "sway/ipc-server.h"
 #include "sway/output.h"
+#include "sway/permissions.h"
 #include "sway/input/seat.h"
 #include "sway/scene_descriptor.h"
 #include "sway/server.h"
@@ -816,6 +817,7 @@ void view_map(struct sway_view *view, struct wlr_surface *wlr_surface,
 		return;
 	}
 	view->surface = wlr_surface;
+	view_update_hidden(view);
 	view_populate_pid(view);
 	view->container = container_create(view);
 
@@ -1092,6 +1094,7 @@ struct sway_view *view_from_wlr_surface(struct wlr_surface *wlr_surface) {
 
 void view_update_app_id(struct sway_view *view) {
 	const char *app_id = view_get_app_id(view);
+	view_update_hidden(view);
 
 	if (view->foreign_toplevel && app_id) {
 		wlr_foreign_toplevel_handle_v1_set_app_id(view->foreign_toplevel, app_id);

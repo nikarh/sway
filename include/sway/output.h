@@ -49,6 +49,11 @@ struct sway_output {
 
 	struct wlr_output *wlr_output;
 	struct wlr_scene_output *scene_output;
+
+	// What captures get if a window is hidden from them
+	struct wlr_swapchain *capture_swapchain;
+	struct wlr_buffer *capture_buffer; // the last one
+
 	struct sway_server *server;
 	struct wl_list link;
 

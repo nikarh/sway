@@ -452,6 +452,11 @@ static void begin_destroy(struct sway_output *output) {
 	output_begin_destroy(output);
 	wl_list_remove(&output->link);
 
+	wlr_buffer_unlock(output->capture_buffer);
+	output->capture_buffer = NULL;
+	wlr_swapchain_destroy(output->capture_swapchain);
+	output->capture_swapchain = NULL;
+
 	output->wlr_output->data = NULL;
 	output->wlr_output = NULL;
 
