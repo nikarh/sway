@@ -1,0 +1,6 @@
+[terminal]
+vt = 1
+
+[default_session]
+command = "systemd-cat --identifier=greeter sway --unsupported-gpu -c /etc/greetd/sway.conf"
+user = "greeter"

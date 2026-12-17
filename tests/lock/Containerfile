@@ -1,0 +1,17 @@
+# Builds sway and hyprlock, and is the disk of the VM as well
+FROM docker.io/library/archlinux:base-devel
+RUN sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf && pacman -Syu --noconfirm --needed \
+	cairo gdk-pixbuf2 git glslang hwdata json-c lcms2 libdisplay-info libevdev libglvnd libinput libliftoff \
+	libxcb libxkbcommon mesa meson pango pcre2 pixman python scdoc swaybg ttf-dejavu vulkan-headers \
+	vulkan-icd-loader wayland-protocols xcb-util-errors xcb-util-renderutil xcb-util-wm xorg-xwayland \
+	cmake hyprgraphics hyprlang hyprutils hyprwayland-scanner sdbus-cpp pam libdrm cantarell-fonts \
+	apparmor foot greetd seatd swayidle linux mkinitcpio e2fsprogs \
+	qemu-system-x86 qemu-ui-egl-headless qemu-hw-display-virtio-gpu qemu-hw-display-virtio-gpu-gl \
+	qemu-hw-display-virtio-gpu-pci qemu-hw-display-virtio-gpu-pci-gl virglrenderer
+RUN sed -i 's/^MODULES=.*/MODULES=(virtio_blk virtio_pci virtio_gpu ext4)/; s/^HOOKS=.*/HOOKS=(base udev modconf block filesystems)/' \
+	/etc/mkinitcpio.conf && mkinitcpio -k "$(ls /usr/lib/modules)" -g /boot/initrd-vm
+# The user of the tests. The password is typed into the lock screen
+RUN useradd -m me && echo me:test | chpasswd && echo > /etc/fstab && systemd-machine-id-setup && \
+	printf 'auth include login\naccount include login\n' > /etc/pam.d/hyprlock && \
+	systemctl mask serial-getty@ttyS0.service getty@tty1.service systemd-firstboot.service \
+		systemd-networkd-wait-online.service

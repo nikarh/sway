@@ -1,0 +1,17 @@
+# The least that it takes for only the real hyprlock to lock the session. The same as in the README of this fork
+abi <abi/5.0>,
+include <tunables/global>
+
+profile session flags=(attach_disconnected) {
+  /{,**} rwlkm, capability, network, unix, dbus, mount, umount, pivot_root, userns, signal, ptrace,
+  /{,**} ix,
+  /usr/bin/hyprlock Px -> hyprlock,
+  deny ptrace trace peer=hyprlock,
+  deny signal send set=(usr1) peer=hyprlock,
+}
+profile hyprlock flags=(attach_disconnected.path=/disconnected) {
+  /{,**} rwlkm, capability, network, unix, dbus, signal, ptrace,
+  /{,**} px -> session,
+  /usr/bin/unix_chkpwd ix,
+  deny /{[^u],u[^s],us[^r],usr[^/]}** m,
+}
