@@ -25,15 +25,6 @@ void view_update_hidden(struct sway_view *view) {
 	wlr_scene_node_set_enabled(&view->image_capture_scene->tree.node, !view->hidden);
 }
 
-static struct wl_client *node_get_client(struct wlr_scene_node *node) {
-	if (node->type != WLR_SCENE_NODE_BUFFER) {
-		return NULL;
-	}
-	struct wlr_scene_surface *surface =
-		wlr_scene_surface_try_from_buffer(wlr_scene_buffer_from_node(node));
-	return surface ? wl_resource_get_client(surface->surface->resource) : NULL;
-}
-
 // Adds what is visible of the hidden windows, in layout coordinates
 static void add_hidden_region(struct wlr_scene_node *node, bool hidden,
 		const struct wlr_scene_node *ignore, pixman_region32_t *region) {
@@ -66,12 +57,6 @@ static void add_hidden_region(struct wlr_scene_node *node, bool hidden,
 		return;
 	}
 
-	if (!hidden) {
-		// A program that sees the hidden windows may be showing them. The lock
-		// screen does, when it starts from a picture of the desktop.
-		struct wl_client *client = node_get_client(node);
-		hidden = client && permissions_client_sees_hidden(client);
-	}
 	if (hidden) {
 		pixman_region32_union(region, region, &node->WLR_PRIVATE.visible);
 	}
@@ -128,9 +113,6 @@ static struct wlr_buffer *filter_capture(struct wlr_output *wlr_output,
 	struct sway_output *output = wlr_output->data;
 	if (output == NULL || output->scene_output == NULL) {
 		return NULL;
-	}
-	if (permissions_client_sees_hidden(client)) {
-		return wlr_buffer_lock(buffer);
 	}
 
 	struct wlr_buffer *result = NULL;

@@ -27,11 +27,6 @@ change.
 	window org.keepassxc.KeePassXC {
 		deny capture
 	}
-
-	# Fades from a picture of the desktop, so it needs all of it
-	program /usr/bin/hyprlock {
-		allow capture
-	}
 	```
 
 Rules end with the line or a semicolon, comments start with #. A name with
@@ -42,24 +37,6 @@ spaces goes in double quotes.
 	screenshots, recordings and shared screens. That includes their menus, and
 	captures of only that window. What covers the window stays visible, unless it
 	is transparent. The titlebar that sway draws isn't hidden. *swaymsg -t get_tree* lists the names.
-
-*program* <path> { allow capture }
-	This program sees the hidden windows. Its own windows are hidden from all
-	other programs, as they may show what it has captured.
-
-	The program has to be setgid, with a group that no user is in and no other
-	program has. Otherwise it's refused: any program could start it with code of
-	its own in it. For _/usr/bin/hyprlock_:
-
-		```
-		groupadd --system hyprlock
-		chown root:hyprlock /usr/bin/hyprlock
-		chmod 2755 /usr/bin/hyprlock
-		```
-
-	Only do this for a program that is written for it. It must not load code
-	that its environment or its config points to while it has the group or the
-	connection to sway.
 
 # SEE ALSO
 

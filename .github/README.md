@@ -10,6 +10,7 @@ It's based on the latest sway **release**, now 1.12, not on upstream's `master`.
 |---|---|
 | [Hidden windows](#hidden-windows) | a password manager is black in screenshots and shared screens |
 | [Permissions in a file of root](#permissions-in-a-file-of-root) | no program can change its own rights |
+| [A lock screen that fades](#a-lock-screen-that-fades) | from the live desktop and back, without a screenshot |
 | [No flicker at the start](#no-flicker-at-the-start) | boot splash, login screen and desktop fade into each other |
 | [`env_file`](#env_file) | variables for programs, without a script at the login |
 | [Small things](#small-things) | pointer, fonts, fixes from upstream |
@@ -36,22 +37,6 @@ It works the same for all the ways to capture a screen (`wlr-screencopy`, `ext-i
 
 A window in front of it that may be transparent is black too where they overlap, as the hidden one could shine through.
 
-One program can be an exception. My lock screen fades from a picture of the desktop, and a black box in it looks broken:
-
-```
-program /usr/bin/hyprlock {
-    allow capture
-}
-```
-
-The path alone would prove nothing: anyone can start `/usr/bin/hyprlock` with `LD_PRELOAD` and have their own code in
-it. So the program has to be setgid, with a group that nothing else has. The kernel then ignores `LD_PRELOAD`, and
-tells sway the group of who connects. Sway refuses a rule for a program that isn't. The program has to be written for
-it, like [my fork of hyprlock](https://github.com/nikarh/hyprlock).
-
-What the exception draws is hidden from all others in turn. Otherwise a screenshot of the lock screen would show what
-it faded from.
-
 ## Permissions in a file of root
 
 **Why:** the sway config belongs to the user, so every program of the user can edit it and reload it. Rules for programs
@@ -69,6 +54,22 @@ it. Sway reads it at the start and with `reload`.
 
 **What it doesn't do:** a program can still start KeePassXC inside another compositor, or draw a window that looks like
 it. Every program can also still read the clipboard, type and press keys. Rules for those are the next thing I want to add.
+
+## A lock screen that fades
+
+**Why:** sway shows nothing but black as soon as it's asked to lock. A lock screen that wants to fade from the desktop has
+to take a screenshot of it first, and windows that are hidden from those are black in the fade.
+
+Here the desktop stays visible until the lock screen has drawn its first frame, and behind it for as long as it's
+transparent. The lock screen sets its opacity with `wp_alpha_modifier_v1`, a standard protocol.
+[My fork of hyprlock](https://github.com/nikarh/hyprlock#no-black-flash) does that with `compositor_fade`. Others
+go from the desktop straight to their first frame.
+
+It locks no later than before: from the request on, no other program gets any input. And the desktop can't stay visible:
+
+- It's covered after 500 ms without a first frame, and after 1 s of fading, also when the lock screen hangs.
+- It's covered when the lock screen crashes.
+- Only then does sway report the session as locked, which is what programs wait for before sleep.
 
 ## No flicker at the start
 
@@ -121,6 +122,7 @@ executed, and a shell can load the same one. It's read again with `reload`.
 - **`reload` finds new fonts.** The titlebars kept the replacement font until the next login.
 - **Fixes from upstream that aren't released yet**, mostly crashes, and two for the lock screen: an X11 menu could keep
   the keyboard, and other programs could take it while the screen was locked.
+- **A monitor that is connected while the screen is locked** never shows the desktop. It could, for a moment.
 
 ## How this fork is kept
 

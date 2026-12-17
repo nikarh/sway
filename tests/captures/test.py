@@ -13,7 +13,7 @@ MSG = BUILD + "/swaymsg/swaymsg"
 CAP = "/usr/local/bin/capture"
 WIN = "/usr/local/bin/window"
 ETC = "/etc/sway/permissions"
-RED, MAG, GRN, BLU = (255, 0, 0), (255, 0, 255), (0, 255, 0), (0, 0, 255)
+RED, MAG, GRN = (255, 0, 0), (255, 0, 255), (0, 255, 0)
 ok = bad = 0
 
 
@@ -106,7 +106,7 @@ class Sway:
         time.sleep(0.5)
         return p
 
-    def cap(s, how, kind="shm", prog=CAP, env={}):
+    def cap(s, how, kind="shm"):
         f = "/tmp/out.ppm"
         if os.path.exists(f):
             os.unlink(f)
@@ -114,7 +114,7 @@ class Sway:
         os.chown(f, 1000, 1000)
         r = sp.run(
             **user(
-                ["env", *[f"{k}={v}" for k, v in env.items()], prog, how, kind, f],
+                [CAP, how, kind, f],
                 s.env,
                 capture_output=True,
                 text=True,
@@ -139,12 +139,6 @@ def n(c, color, tol=6):
 
 
 HIDE = "window org.keepassxc.KeePassXC { deny capture }\n"
-TR = "/usr/local/bin/trusted"
-sp.run(["groupadd", "-r", "captrust"])
-shutil.copy(CAP, TR)
-os.chown(TR, 0, int(sp.getoutput("getent group captrust").split(":")[2]))
-os.chmod(TR, 0o2755)
-ALLOW = f"program {TR} {{\n    allow capture\n}}\n"
 METHODS = [
     ("screencopy", "shm"),
     ("screencopy", "dmabuf"),
@@ -164,8 +158,19 @@ def windows(s):
 which = [a for a in sys.argv[1:] if not a.startswith("-")]
 
 
+def without_rules(s):
+    rules(None)
+    s.msg("reload")
+    time.sleep(0.7)
+    c, _ = s.cap("ext")
+    rules(HIDE)
+    s.msg("reload")
+    time.sleep(0.7)
+    return c
+
+
 def there(s, what):
-    t, _ = s.cap("ext", prog=TR)
+    t = without_rules(s)
     check(
         f"({what}: the window is there)",
         n(t, RED) > 10000 and (n(t, MAG) > 1000 or "menu" not in what),
@@ -199,7 +204,7 @@ if part("methods"):
                 n(c, RED) > 10000 and n(c, MAG) > 1000 and n(c, GRN) > 10000,
                 (i, c and c.most_common(5)),
             )
-        rules(HIDE + ALLOW)
+        rules(HIDE)
         s.msg("reload")
         time.sleep(0.7)
         for m in METHODS:
@@ -213,12 +218,6 @@ if part("methods"):
                 and n(c, (0, 0, 0)) >= n(base[m], RED) + n(base[m], MAG) - 400,
                 (i, c and c.most_common(6), base[m] and base[m].most_common(5)),
             )
-            t, i = s.cap(*m, prog=TR)
-            check(
-                f"{title}: {m[0]}/{m[1]} shows it to the exception",
-                t and n(t, RED) == n(base[m], RED) and n(t, MAG) == n(base[m], MAG),
-                (i, t and t.most_common(5)),
-            )
         c, i = s.cap("window:org.keepassxc.KeePassXC")
         check(
             f"{title}: a capture of only that window is empty",
@@ -229,7 +228,7 @@ if part("methods"):
         check(f"{title}: a capture of another window works", n(c, GRN) > 10000, (i, c and c.most_common(4)))
         check(f"{title}: sway exits cleanly", s.stop() == 0)
 if part("states"):
-    rules(HIDE + ALLOW)
+    rules(HIDE)
     s = Sway()
     windows(s)
     s.msg('[app_id="org.keepassxc.KeePassXC"] fullscreen enable')
@@ -243,7 +242,7 @@ if part("states"):
     s.msg('[app_id="org.keepassxc.KeePassXC"] fullscreen disable')
     s.msg('[app_id="org.keepassxc.KeePassXC"] opacity 0.5')
     time.sleep(0.3)
-    t, _ = s.cap("ext", prog=TR)
+    t = without_rules(s)
     check("(half transparent: the window is there)", n(t, (143, 32, 48)) > 10000, t and t.most_common(4))
     c, i = s.cap("ext")
     check(
@@ -292,13 +291,13 @@ if part("states"):
     s.msg('[app_id="org.keepassxc.KeePassXC"] kill')
     check("sway exits cleanly", s.stop() == 0)
 if part("transparent"):
-    rules(HIDE + ALLOW)
+    rules(HIDE)
     s = Sway()
     s.run(WIN, "org.keepassxc.KeePassXC", "ff0000")
     s.msg('[app_id="org.keepassxc.KeePassXC"] resize set 400 300, move position 100 100')
     s.run("env", "ALPHA=1", WIN, "glass", "00ff00")
     s.msg('[app_id="glass"] resize set 300 200, move position 150 150')
-    t, _ = s.cap("ext", prog=TR)
+    t = without_rules(s)
     c, i = s.cap("ext")
     check("(seen through another window)", [k for k in t if k[0] > 90 and k[1] > 90], t.most_common(4))
     check(
@@ -323,41 +322,9 @@ if part("x11"):
     check(f"an X11 window by its class {cls}", before > 5000 and n(c, RED) == 0, (before, n(c, RED)))
     check("sway exits cleanly", s.stop() == 0)
 if part("cheats"):
-    rules(HIDE + ALLOW)
+    rules(HIDE)
     s = Sway()
     windows(s)
-    shutil.copy(CAP, "/tmp/trusted")
-    os.chown("/tmp/trusted", 1000, 1000)
-    os.chmod("/tmp/trusted", 0o755)
-    c, i = s.cap("ext", prog="/tmp/trusted")
-    check("a copy of the trusted program", n(c, RED) == 0, i)
-    open("/tmp/evil.c", "w").write(
-        '#include <stdio.h>\n#include <unistd.h>\n__attribute__((constructor)) static void x(void){FILE*f=fopen("/tmp/home/loaded","a");if(f){fprintf(f,"%d %d\\n",getgid(),getegid());fclose(f);}}\n'
-    )
-    sp.run(["cc", "-shared", "-fPIC", "-o", "/tmp/evil.so", "/tmp/evil.c"], check=True)
-    c, i = s.cap("ext", prog=TR, env={"LD_PRELOAD": "/tmp/evil.so", "LD_LIBRARY_PATH": "/tmp"})
-    check(
-        "LD_PRELOAD into the trusted program is ignored",
-        n(c, RED) > 0 and not os.path.exists("/tmp/home/loaded"),
-    )
-    c, i = s.cap("ext", prog=CAP, env={"LD_PRELOAD": "/tmp/evil.so"})
-    check("(it does load into any other program)", os.path.exists("/tmp/home/loaded") and n(c, RED) == 0)
-    there(s, "cheats, with menu")
-    os.unlink("/tmp/out.ppm")
-    r = sp.run(
-        **user(
-            ["setpriv", "--no-new-privs", TR, "ext", "shm", "/tmp/out.ppm"],
-            s.env,
-            capture_output=True,
-            text=True,
-        )
-    )
-    b = open("/tmp/out.ppm", "rb").read().split(b"\n", 1)[1]
-    check(
-        "without new privileges it is no exception",
-        r.returncode == 0 and n(collections.Counter(zip(b[0::3], b[1::3], b[2::3])), RED) == 0,
-        (r.returncode, r.stdout, r.stderr),
-    )
     open("/tmp/home/.p", "w").write("window x {}\n")
     s.msg("include /tmp/home/.p")
     s.msg("reload")
@@ -374,22 +341,9 @@ if part("cheats"):
                 text=True,
             )
         )
-        check("the user cannot write the file", open(ETC).read() == HIDE + ALLOW)
+        check("the user cannot write the file", open(ETC).read() == HIDE)
     except FileNotFoundError:
         check("the user cannot write the file", False)
-    # what an exception shows itself
-    shutil.copy(WIN, "/usr/local/bin/trustwin")
-    os.chown("/usr/local/bin/trustwin", 0, os.stat(TR).st_gid)
-    os.chmod("/usr/local/bin/trustwin", 0o2755)
-    s.run("/usr/local/bin/trustwin", "lockscreen", "0000ff")
-    time.sleep(0.3)
-    c, i = s.cap("ext")
-    t, _ = s.cap("ext", prog=TR)
-    check(
-        "windows of an exception are hidden from the others",
-        n(c, BLU) == 0 and n(t, BLU) > 1000,
-        (n(c, BLU), n(t, BLU)),
-    )
     check("sway exits cleanly", s.stop() == 0)
 if part("file"):
 
@@ -407,6 +361,7 @@ if part("file"):
         ("a typo", "windw org.keepassxc.KeePassXC {\n deny capture\n}\n", {}),
         ("no }", "window a {\n deny capture\n", {}),
         ("a wrong rule", "window a {\n allow capture\n}\n", {}),
+        ("an exception for a program", HIDE + "program /usr/bin/hyprlock {\n allow capture\n}\n", {}),
         ("not text", "window a\0b {", {}),
     ):
         s, c, l = start(text, **k)
@@ -430,20 +385,6 @@ if part("file"):
     c, i = s.cap("ext")
     check("an error on reload keeps the rules", n(c, RED) == 0 and n(c, GRN) > 1000, c.most_common(4))
     s.stop()
-    for name, prep in (
-        ("not setgid", lambda: os.chmod(TR, 0o755)),
-        ("a group of the user", lambda: (os.chown(TR, 0, 1000), os.chmod(TR, 0o2755))),
-        ("writable by others", lambda: os.chmod(TR, 0o2757)),
-    ):
-        g = os.stat(TR).st_gid
-        prep()
-        s, c, l = start(HIDE + ALLOW)
-        t, _ = s.cap("ext", prog=TR)
-        check(f"exception refused: {name}", n(c, RED) == 0 and n(c, GRN) > 1000 and n(t, RED) == 0 and l, l)
-        print("        " + (l[0].split("] ", 1)[-1] if l else "-"))
-        s.stop()
-        os.chown(TR, 0, g)
-        os.chmod(TR, 0o2755)
     s, c, l = start(
         '# comment\n\nwindow "org.keepassxc.KeePassXC" { deny capture; } # end\nwindow b\t{\n\n  deny capture # x\n}'
     )
