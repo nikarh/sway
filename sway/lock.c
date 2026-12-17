@@ -1,4 +1,6 @@
 #include <assert.h>
+#include <wayland-server-core.h>
+#include <wlr/types/wlr_alpha_modifier_v1.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_session_lock_v1.h>
 #include "log.h"
@@ -11,9 +13,20 @@
 #include "sway/lock.h"
 #include "sway/desktop/transaction.h"
 
+// The lock screen can fade from the desktop and back with wp_alpha_modifier_v1. It
+// needs no picture of the desktop for that: the desktop itself stays visible behind
+// it, for as long as this at most. Nothing but the lock screen gets any input then.
+#define FIRST_FRAME_TIMEOUT_MS 500
+#define FADE_TIMEOUT_MS 1000
+
 struct sway_session_lock_output {
 	struct wlr_scene_tree *tree;
+	// Covers the desktop, disabled while that may be seen
 	struct wlr_scene_rect *background;
+	struct wl_event_source *cover_timer;
+	// The surface was opaque since the desktop was last visible. Without that it
+	// doesn't become visible again
+	bool may_fade;
 	struct sway_session_lock *lock;
 
 	struct sway_output *output;
@@ -27,7 +40,66 @@ struct sway_session_lock_output {
 	// invalid if surface is NULL
 	struct wl_listener surface_destroy;
 	struct wl_listener surface_map;
+	struct wl_listener surface_commit;
 };
+
+static bool is_covered(struct sway_session_lock_output *output) {
+	return output->background->node.enabled;
+}
+
+// Clients may let the system sleep after this, so nothing of the desktop may be
+// visible any more
+static void send_locked_if_covered(struct sway_session_lock *lock) {
+	if (lock->sent_locked || lock->abandoned) {
+		return;
+	}
+	struct sway_session_lock_output *output;
+	wl_list_for_each(output, &lock->outputs, link) {
+		if (!is_covered(output)) {
+			return;
+		}
+	}
+	lock->sent_locked = true;
+	wlr_session_lock_v1_send_locked(lock->lock);
+}
+
+static void cover_desktop(struct sway_session_lock_output *output) {
+	wl_event_source_timer_update(output->cover_timer, 0);
+	wlr_scene_node_set_enabled(&output->background->node, true);
+	send_locked_if_covered(output->lock);
+}
+
+static void show_desktop(struct sway_session_lock_output *output, int timeout) {
+	output->may_fade = false;
+	wlr_scene_node_set_enabled(&output->background->node, false);
+	wl_event_source_timer_update(output->cover_timer, timeout);
+}
+
+static int handle_cover_timer(void *data) {
+	struct sway_session_lock_output *output = data;
+	sway_log(SWAY_INFO, "The lock screen on %s takes too long, covering the desktop",
+		output->output->wlr_output->name);
+	cover_desktop(output);
+	return 0;
+}
+
+static void handle_surface_commit(struct wl_listener *listener, void *data) {
+	struct sway_session_lock_output *output =
+		wl_container_of(listener, output, surface_commit);
+	struct wlr_surface *surface = output->surface->surface;
+	if (!surface->mapped) {
+		return;
+	}
+
+	const struct wlr_alpha_modifier_surface_v1_state *alpha =
+		wlr_alpha_modifier_v1_get_surface_state(surface);
+	if (alpha == NULL || alpha->multiplier >= 1) {
+		cover_desktop(output);
+		output->may_fade = true;
+	} else if (output->may_fade) {
+		show_desktop(output, FADE_TIMEOUT_MS);
+	}
+}
 
 static void focus_surface(struct sway_session_lock *lock,
 		struct wlr_surface *focused) {
@@ -63,6 +135,10 @@ static void refocus_output(struct sway_session_lock_output *output) {
 static void handle_surface_map(struct wl_listener *listener, void *data) {
 	struct sway_session_lock_output *surf = wl_container_of(listener, surf, surface_map);
 	output_drop_inherited_frame(surf->output);
+	if (!is_covered(surf)) {
+		// The first frame is here in time, now it has to fade in in time
+		wl_event_source_timer_update(surf->cover_timer, FADE_TIMEOUT_MS);
+	}
 	if (surf->lock->focused == NULL) {
 		focus_surface(surf->lock, surf->surface->surface);
 	}
@@ -73,11 +149,13 @@ static void handle_surface_destroy(struct wl_listener *listener, void *data) {
 	struct sway_session_lock_output *output =
 		wl_container_of(listener, output, surface_destroy);
 	refocus_output(output);
+	cover_desktop(output);
 
 	sway_assert(output->surface, "Trying to destroy a surface that the lock doesn't think exists");
 	output->surface = NULL;
 	wl_list_remove(&output->surface_destroy.link);
 	wl_list_remove(&output->surface_map.link);
+	wl_list_remove(&output->surface_commit.link);
 }
 
 static void lock_output_reconfigure(struct sway_session_lock_output *output) {
@@ -120,6 +198,7 @@ static void handle_new_surface(struct wl_listener *listener, void *data) {
 	sway_assert(!lock_output->surface, "Tried to reassign a surface to an existing output");
 
 	lock_output->surface = lock_surface;
+	lock_output->may_fade = false;
 
 	wlr_scene_subsurface_tree_create(lock_output->tree, lock_surface->surface);
 
@@ -127,6 +206,8 @@ static void handle_new_surface(struct wl_listener *listener, void *data) {
 	wl_signal_add(&lock_surface->events.destroy, &lock_output->surface_destroy);
 	lock_output->surface_map.notify = handle_surface_map;
 	wl_signal_add(&lock_surface->surface->events.map, &lock_output->surface_map);
+	lock_output->surface_commit.notify = handle_surface_commit;
+	wl_signal_add(&lock_surface->surface->events.commit, &lock_output->surface_commit);
 
 	lock_output_reconfigure(lock_output);
 }
@@ -136,12 +217,20 @@ static void sway_session_lock_output_destroy(struct sway_session_lock_output *ou
 		refocus_output(output);
 		wl_list_remove(&output->surface_destroy.link);
 		wl_list_remove(&output->surface_map.link);
+		wl_list_remove(&output->surface_commit.link);
 	}
 
+	struct sway_session_lock *lock = output->lock;
+	wl_event_source_remove(output->cover_timer);
 	wl_list_remove(&output->destroy.link);
 	wl_list_remove(&output->link);
 
 	free(output);
+
+	// It may have been the last one that wasn't covered
+	if (server.session_lock.lock == lock) {
+		send_locked_if_covered(lock);
+	}
 }
 
 static void lock_node_handle_destroy(struct wl_listener *listener, void *data) {
@@ -178,6 +267,15 @@ static struct sway_session_lock_output *session_lock_output_create(
 		return NULL;
 	}
 
+	lock_output->cover_timer = wl_event_loop_add_timer(server.wl_event_loop,
+		handle_cover_timer, lock_output);
+	if (!lock_output->cover_timer) {
+		sway_log(SWAY_ERROR, "failed to allocate a session lock output timer");
+		wlr_scene_node_destroy(&tree->node);
+		free(lock_output);
+		return NULL;
+	}
+
 	lock_output->output = output;
 	lock_output->tree = tree;
 	lock_output->background = background;
@@ -194,6 +292,7 @@ static struct sway_session_lock_output *session_lock_output_create(
 }
 
 static void sway_session_lock_destroy(struct sway_session_lock* lock) {
+	lock->sent_locked = true; // too late for it
 	struct sway_session_lock_output *lock_output, *tmp_lock_output;
 	wl_list_for_each_safe(lock_output, tmp_lock_output, &lock->outputs, link) {
 		// destroying the node will also destroy the whole lock output
@@ -247,13 +346,14 @@ static void handle_abandon(struct wl_listener *listener, void *data) {
 	struct sway_session_lock *lock = wl_container_of(listener, lock, destroy);
 	sway_log(SWAY_INFO, "session lock abandoned");
 
+	lock->abandoned = true;
 	struct sway_session_lock_output *lock_output;
 	wl_list_for_each(lock_output, &lock->outputs, link) {
+		cover_desktop(lock_output);
 		wlr_scene_rect_set_color(lock_output->background,
 			(float[4]){ 1.f, 0.f, 0.f, 1.f });
 	}
 
-	lock->abandoned = true;
 	wl_list_remove(&lock->destroy.link);
 	wl_list_remove(&lock->unlock.link);
 	wl_list_remove(&lock->new_surface.link);
@@ -263,7 +363,8 @@ static void handle_session_lock(struct wl_listener *listener, void *data) {
 	struct wlr_session_lock_v1 *lock = data;
 	struct wl_client *client = wl_resource_get_client(lock->resource);
 
-	if (server.session_lock.lock) {
+	bool was_locked = server.session_lock.lock != NULL;
+	if (was_locked) {
 		if (server.session_lock.lock->abandoned) {
 			sway_log(SWAY_INFO, "Replacing abandoned lock");
 			sway_session_lock_destroy(server.session_lock.lock);
@@ -281,6 +382,7 @@ static void handle_session_lock(struct wl_listener *listener, void *data) {
 		return;
 	}
 
+	sway_lock->lock = lock;
 	wl_list_init(&sway_lock->outputs);
 
 	sway_log(SWAY_DEBUG, "session locked");
@@ -302,8 +404,16 @@ static void handle_session_lock(struct wl_listener *listener, void *data) {
 	sway_lock->destroy.notify = handle_abandon;
 	wl_signal_add(&lock->events.destroy, &sway_lock->destroy);
 
-	wlr_session_lock_v1_send_locked(lock);
 	server.session_lock.lock = sway_lock;
+
+	// Not if it was locked already, and not on an output that is connected later
+	struct sway_session_lock_output *lock_output;
+	wl_list_for_each(lock_output, &sway_lock->outputs, link) {
+		if (!was_locked && lock_output->output->wlr_output->enabled) {
+			show_desktop(lock_output, FIRST_FRAME_TIMEOUT_MS);
+		}
+	}
+	send_locked_if_covered(sway_lock);
 
 	// The lock screen covers everything, so check if any active inhibition got
 	// deactivated due to lost visibility.
