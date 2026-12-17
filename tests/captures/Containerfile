@@ -1,0 +1,6 @@
+FROM docker.io/library/archlinux:base-devel
+RUN sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf && pacman -Syu --noconfirm --needed \
+	cairo gdk-pixbuf2 git glslang hwdata json-c lcms2 libdisplay-info libevdev libglvnd libinput libliftoff \
+	libxcb libxkbcommon mesa meson pango pcre2 pixman python scdoc seatd swaybg ttf-dejavu vulkan-headers \
+	vulkan-icd-loader wayland-protocols xcb-util-errors xcb-util-renderutil xcb-util-wm xorg-xmessage xorg-xwayland
+RUN useradd -u 1000 user

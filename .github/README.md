@@ -1,0 +1,147 @@
+# sway, with my patches
+
+This is [sway](https://github.com/swaywm/sway), the tiling Wayland compositor, with a few features I wanted for my own
+desktop. Everything about sway itself is in [its README](../README.md) and its [wiki](https://github.com/swaywm/sway/wiki).
+Please don't report problems with this fork there.
+
+It's based on the latest sway **release**, now 1.12, not on upstream's `master`.
+
+| Feature | In short |
+|---|---|
+| [Hidden windows](#hidden-windows) | a password manager is black in screenshots and shared screens |
+| [Permissions in a file of root](#permissions-in-a-file-of-root) | no program can change its own rights |
+| [No flicker at the start](#no-flicker-at-the-start) | boot splash, login screen and desktop fade into each other |
+| [`env_file`](#env_file) | variables for programs, without a script at the login |
+| [Small things](#small-things) | pointer, fonts, fixes from upstream |
+
+On Arch it's `sway-nikarh-git` in [my pacman repository](https://github.com/nikarh/arch-repo).
+
+## Hidden windows
+
+**Why:** every program on a Wayland desktop with sway can take a screenshot whenever it likes, and nothing shows that it
+did. When I share my screen, the password manager shouldn't be in the picture either.
+
+![The same screenshot without and with the rule](https://raw.githubusercontent.com/nikarh/sway/media/hidden-window.png)
+
+```
+# /etc/sway/permissions
+window org.keepassxc.KeePassXC {
+    deny capture
+}
+```
+
+The window is black in screenshots, recordings and shared screens, along with its menus. You still see it on the screen.
+It works the same for all the ways to capture a screen (`wlr-screencopy`, `ext-image-copy-capture`,
+`wlr-export-dmabuf`) and for a capture of only that window. The titlebar that sway draws stays visible.
+
+A window in front of it that may be transparent is black too where they overlap, as the hidden one could shine through.
+
+One program can be an exception. My lock screen fades from a picture of the desktop, and a black box in it looks broken:
+
+```
+program /usr/bin/hyprlock {
+    allow capture
+}
+```
+
+The path alone would prove nothing: anyone can start `/usr/bin/hyprlock` with `LD_PRELOAD` and have their own code in
+it. So the program has to be setgid, with a group that nothing else has. The kernel then ignores `LD_PRELOAD`, and
+tells sway the group of who connects. Sway refuses a rule for a program that isn't. The program has to be written for
+it, like [my fork of hyprlock](https://github.com/nikarh/hyprlock).
+
+What the exception draws is hidden from all others in turn. Otherwise a screenshot of the lock screen would show what
+it faded from.
+
+## Permissions in a file of root
+
+**Why:** the sway config belongs to the user, so every program of the user can edit it and reload it. Rules for programs
+can't be in there.
+
+They are in `/etc/sway/permissions`. Only root can change it, its place is fixed, and nothing in the config can weaken
+it. Sway reads it at the start and with `reload`.
+
+- Without the file, sway works like upstream's.
+- If it has an error, the previous rules stay. If it has one at the start, captures show no window at all until it's
+  fixed. Sway shows what is wrong, with the line.
+- If others than root can change it, it counts as an error.
+
+`man 5 sway-permissions` has the details.
+
+**What it doesn't do:** a program can still start KeePassXC inside another compositor, or draw a window that looks like
+it. Every program can also still read the clipboard, type and press keys. Rules for those are the next thing I want to add.
+
+## No flicker at the start
+
+**Why:** sway's first frame is always black, because the wallpaper comes from `swaybg`, which can only connect once sway
+is running. And the screen turned off and on when sway started after the boot splash: wlroots lowers the connector's
+`max bpc`, and the kernel does a full modeset whenever that changes.
+
+Sway takes over the picture that is on the screen, from the boot splash or the login screen. It fades out once the
+wallpaper is there, or goes away when a lock screen has drawn its first frame, which a login screen can be.
+
+```
+inherited_frame_fade 600       # ms, 0 for no fade
+inherited_frame_timeout 2000   # ms to wait for the wallpaper. A login screen needs more, I use 10000
+```
+
+<details>
+<summary>What has to be set up for it</summary>
+
+The previous picture has to survive until sway starts. The kernel replaces it with its console once nothing has the GPU
+open any more, or when text is printed to the console. A service that keeps `/dev/dri/renderD128` open prevents the
+first, sending sway's output to the journal (`systemd-cat sway`) the second.
+
+Plymouth's picture goes away when plymouthd exits, also with `--retain-splash`. So run `plymouth deactivate` before sway,
+and `plymouth quit --retain-splash` from an `exec` in sway's config or after it, as root: by then sway has drawn its
+first frame.
+
+</details>
+
+## env_file
+
+**Why:** variables like `EDITOR` usually come from `~/.profile`, which runs before sway. So any program that can edit it
+can start something else in place of sway at the next login.
+
+```
+env_file ~/.config/session-env
+```
+
+```sh
+# ~/.config/session-env
+EDITOR=nvim
+PATH="$HOME/.local/bin:$PATH"
+```
+
+The variables go to the programs that sway starts, and not to sway itself. The file is only read, nothing in it is
+executed, and a shell can load the same one. It's read again with `reload`.
+
+## Small things
+
+- **The mouse pointer shows up once it's used.** It used to appear over the boot splash as soon as sway started.
+- **`reload` finds new fonts.** The titlebars kept the replacement font until the next login.
+- **Fixes from upstream that aren't released yet**, mostly crashes, and two for the lock screen: an X11 menu could keep
+  the keyboard, and other programs could take it while the screen was locked.
+
+## How this fork is kept
+
+There's a branch for each sway release, `nikarh/1.12` now. It starts at upstream's tag, then come fixes picked from
+upstream's `master`, then one commit for each feature. A new release gets a new branch, and the old ones stay:
+
+```sh
+git fetch --tags upstream
+git switch -c nikarh/1.13 nikarh/1.12
+git rebase --onto 1.13 1.12      # leave out the fixes that are in 1.13
+tests/captures/run.sh            # are hidden windows still hidden?
+```
+
+wlroots is built in, as a subproject: a release, 0.20.3 now, with the patches in `subprojects/packagefiles`. So the
+system doesn't need it, and an update of the system's wlroots changes nothing here. Two of the patches are mine, the
+others are fixes from its `master`:
+
+| | |
+|---|---|
+| `wlroots-11-capture-…` | one place to filter what captures get |
+| `wlroots-keep-max-bpc` | no modeset after the boot splash |
+
+To build it, follow [upstream's instructions](../README.md#compiling-from-source), after
+`meson subprojects download`. It doesn't build with the system's wlroots.
