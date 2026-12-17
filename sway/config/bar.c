@@ -220,6 +220,7 @@ static void invoke_swaybar(struct bar_config *bar) {
 		char wayland_socket_str[16];
 		snprintf(wayland_socket_str, sizeof(wayland_socket_str),
 				"%d", sockets[1]);
+		apply_env_in_child();
 		setenv("WAYLAND_SOCKET", wayland_socket_str, true);
 
 		// run custom swaybar

@@ -1246,6 +1246,7 @@ static bool _spawn_swaybg(char **command) {
 		char wayland_socket_str[16];
 		snprintf(wayland_socket_str, sizeof(wayland_socket_str),
 			"%d", sockets[1]);
+		apply_env_in_child();
 		setenv("WAYLAND_SOCKET", wayland_socket_str, true);
 
 		execvp(command[0], command);

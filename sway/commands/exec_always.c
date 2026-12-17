@@ -52,6 +52,7 @@ struct cmd_results *cmd_exec_process(int argc, char **argv) {
 	pid_t child = fork();
 	if (child == 0) {
 		setsid();
+		apply_env_in_child();
 
 		if (ctx) {
 			const char *token = launcher_ctx_get_token_name(ctx);

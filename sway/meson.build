@@ -54,6 +54,7 @@ sway_sources = files(
 	'commands/default_floating_border.c',
 	'commands/default_orientation.c',
 	'commands/exit.c',
+	'commands/env_file.c',
 	'commands/exec.c',
 	'commands/exec_always.c',
 	'commands/floating.c',

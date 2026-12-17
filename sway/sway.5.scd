@@ -705,6 +705,18 @@ The default colors are:
 	windows that are spawned in floating mode, not windows that become floating
 	afterwards.
 
+*env_file* <path>
+	Sets environment variables for everything sway starts from then on: *exec*,
+	bars, _swaybg_ and _swaynag_. Sway itself and Xwayland don't get them. The
+	file is read once, and again with a *reload*.
+
+	It has one _NAME=value_ per line, empty lines and comments starting with #.
+	A value can be in single or double quotes, and outside of single quotes
+	_$NAME_ and _${NAME}_ are replaced. Nothing in it is executed. A shell that
+	loads the same file gets the same values. Other lines are skipped with an
+	error, and so are the variables that sway sets for its clients, such as
+	_WAYLAND\_DISPLAY_.
+
 *exec* <shell command>
 	Executes _shell command_ with sh.
 
