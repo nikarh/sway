@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tudor Brindus <me@tbrindus.ca>
+Date: Tue, 8 Dec 2026 13:12:10 -0500
+Subject: [PATCH] layer-shell: ignore get_popup with an inert xdg_popup
+
+When the compositor dismisses a popup, `wlr_xdg_popup_destroy` sends
+`popup_done` and clears the `xdg_popup` resource user data, leaving it
+inert until the client destroys it. A client can trigger this by
+unmapping a popup's parent layer surface or grabbing a popup with an
+inert seat, then passing that `xdg_popup` to
+`zwlr_layer_surface_v1.get_popup`. `wlr_xdg_popup_from_resource`
+returns NULL, which `layer_surface_handle_get_popup` dereferences.
+
+Ignore `zwlr_layer_surface_v1.get_popup` when `popup` is NULL,
+matching how `xdg_popup` requests handle an inert popup and how
+`layer_surface_handle_get_popup` already handles an inert parent.
+
+(cherry picked from commit f27a2e0bc2e7b5783ef56ed064548f4d4736b34f)
+---
+ types/wlr_layer_shell_v1.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/types/wlr_layer_shell_v1.c b/types/wlr_layer_shell_v1.c
+index 2d838498..d4af395f 100644
+--- a/types/wlr_layer_shell_v1.c
++++ b/types/wlr_layer_shell_v1.c
+@@ -245,9 +245,10 @@ static void layer_surface_handle_get_popup(struct wl_client *client,
+ 	struct wlr_xdg_popup *popup =
+ 		wlr_xdg_popup_from_resource(popup_resource);
+ 
+-	if (!parent) {
++	if (!parent || !popup) {
+ 		return;
+ 	}
++
+ 	if (popup->parent != NULL) {
+ 		wl_resource_post_error(layer_resource, -1, "xdg_popup already has a parent");
+ 		return;

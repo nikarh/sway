@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tudor Brindus <me@tbrindus.ca>
+Date: Wed, 2 Dec 2026 07:54:15 -0500
+Subject: [PATCH] xdg-foreign: finish an export when its toplevel is destroyed
+
+An export stores the `wlr_xdg_toplevel` it was created for, but it
+is only torn down on the `xdg_surface` destroy signal. c8583889
+("xdg-{shell,decoration}: improve events") renamed the listener to
+`xdg_toplevel_destroy` but left it attached to `xdg_toplevel->base`,
+and 6c8eabce ("xdg-foreign: clean up") then switched the export from
+a `wlr_surface` to a `wlr_xdg_toplevel`. A client may destroy its
+`xdg_toplevel` and keep the `xdg_surface`. The toplevel is freed,
+while the export stays in the registry and still points at it. A
+`set_parent_of` request on an import of that handle, from any
+client, then reads the freed toplevel.
+
+xdg-decoration and xdg-dialog listen to the toplevel's own destroy
+signal. Mutter ends an export when its surface is unmapped, and kwin
+when its `wl_surface` is destroyed.
+
+Do the same as xdg-decoration and xdg-dialog, in both v1 and v2. The
+toplevel is destroyed no later than its `xdg_surface`, so this also
+covers the old case. As when the surface is destroyed, importers get
+the `destroyed` event and the exported object becomes inert. A
+toplevel created later on the same `xdg_surface` is a new window and
+needs a new export.
+
+(cherry picked from commit 42c5c04df541187577b0f95d97932a2c235076a6)
+---
+ types/wlr_xdg_foreign_v1.c | 2 +-
+ types/wlr_xdg_foreign_v2.c | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/types/wlr_xdg_foreign_v1.c b/types/wlr_xdg_foreign_v1.c
+index 1c598395..a0a6a05c 100644
+--- a/types/wlr_xdg_foreign_v1.c
++++ b/types/wlr_xdg_foreign_v1.c
+@@ -227,7 +227,7 @@ static void xdg_exporter_handle_export(struct wl_client *wl_client,
+ 	zxdg_exported_v1_send_handle(exported->resource, exported->base.handle);
+ 
+ 	exported->xdg_toplevel_destroy.notify = handle_xdg_toplevel_destroy;
+-	wl_signal_add(&xdg_toplevel->base->events.destroy, &exported->xdg_toplevel_destroy);
++	wl_signal_add(&xdg_toplevel->events.destroy, &exported->xdg_toplevel_destroy);
+ }
+ 
+ static const struct zxdg_exporter_v1_interface xdg_exporter_impl = {
+diff --git a/types/wlr_xdg_foreign_v2.c b/types/wlr_xdg_foreign_v2.c
+index 58071f4a..914302c6 100644
+--- a/types/wlr_xdg_foreign_v2.c
++++ b/types/wlr_xdg_foreign_v2.c
+@@ -229,7 +229,7 @@ static void xdg_exporter_handle_export(struct wl_client *wl_client,
+ 	zxdg_exported_v2_send_handle(exported->resource, exported->base.handle);
+ 
+ 	exported->xdg_toplevel_destroy.notify = handle_xdg_toplevel_destroy;
+-	wl_signal_add(&xdg_toplevel->base->events.destroy, &exported->xdg_toplevel_destroy);
++	wl_signal_add(&xdg_toplevel->events.destroy, &exported->xdg_toplevel_destroy);
+ }
+ 
+ static const struct zxdg_exporter_v2_interface xdg_exporter_impl = {

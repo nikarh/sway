@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tudor Brindus <me@tbrindus.ca>
+Date: Tue, 8 Dec 2026 14:04:04 -0500
+Subject: [PATCH] drag: fix NULL source dereference on touch up
+
+`wl_data_device.start_drag` allows a NULL data source for client-local
+drags. On a touch drag, `drag_handle_touch_up` dereferenced
+`drag->source` without checking it (since 03b465f3 on the cancel path
+and 6dcc061a on the drop path).
+
+Guard the source drop and cancel paths with `if (drag->source)`,
+matching `drag_handle_pointer_button`.
+
+(cherry picked from commit 0f48a9e4473db1f26e56c0ee78ce2335cb851fe6)
+---
+ types/data_device/wlr_drag.c | 16 +++++++++-------
+ 1 file changed, 9 insertions(+), 7 deletions(-)
+
+diff --git a/types/data_device/wlr_drag.c b/types/data_device/wlr_drag.c
+index df706ca3..3f90be5b 100644
+--- a/types/data_device/wlr_drag.c
++++ b/types/data_device/wlr_drag.c
+@@ -290,13 +290,15 @@ static uint32_t drag_handle_touch_up(struct wlr_seat_touch_grab *grab,
+ 		return 0;
+ 	}
+ 
+-	if (drag->focus_client && drag->source->current_dnd_action &&
+-			drag->source->accepted) {
+-		drag_drop(drag, time);
+-	} else if (drag->source->impl->dnd_finish) {
+-		// This will end the grab and free `drag`
+-		wlr_data_source_destroy(drag->source);
+-		return 0;
++	if (drag->source) {
++		if (drag->focus_client && drag->source->current_dnd_action &&
++				drag->source->accepted) {
++			drag_drop(drag, time);
++		} else if (drag->source->impl->dnd_finish) {
++			// This will end the grab and free `drag`
++			wlr_data_source_destroy(drag->source);
++			return 0;
++		}
+ 	}
+ 
+ 	drag_destroy(drag);

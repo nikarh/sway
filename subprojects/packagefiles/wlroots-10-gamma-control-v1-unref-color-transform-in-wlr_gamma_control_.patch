@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tudor Brindus <me@tbrindus.ca>
+Date: Mon, 14 Dec 2026 07:00:00 -0500
+Subject: [PATCH] gamma-control-v1: unref color transform in
+ `wlr_gamma_control_v1_apply`
+
+Since bfcb4211, `wlr_gamma_control_v1_apply` creates a color transform
+and passes it to `wlr_output_state_set_color_transform`, which takes
+its own reference, but never drops its own. Each call with a gamma
+table leaks the transform and its LUT.
+
+Drop the local reference once the output state holds one.
+
+(cherry picked from commit 745c7d4e9b034c7bf94befc1d30478ad2136b87f)
+---
+ types/wlr_gamma_control_v1.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/types/wlr_gamma_control_v1.c b/types/wlr_gamma_control_v1.c
+index 42d14799..c5dcb25a 100644
+--- a/types/wlr_gamma_control_v1.c
++++ b/types/wlr_gamma_control_v1.c
+@@ -289,6 +289,7 @@ bool wlr_gamma_control_v1_apply(struct wlr_gamma_control_v1 *gamma_control,
+ 	}
+ 
+ 	wlr_output_state_set_color_transform(output_state, tr);
++	wlr_color_transform_unref(tr);
+ 	return true;
+ }
+ 

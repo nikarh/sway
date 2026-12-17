@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DreamMaoMao <2523610504@qq.com>
+Date: Sun, 13 Sep 2026 12:05:52 +0800
+Subject: [PATCH] input-method-v2: fix NULL deref on keymap and repeat info
+
+The keyboard grab listens for the keyboard keymap and repeat info
+signals. These signals now carry NULL as data, but the handlers pass
+the signal data to keyboard_grab_send_keymap() and
+keyboard_grab_send_repeat_info(), which dereference it.
+
+Use the keyboard stored in the grab instead.
+
+(cherry picked from commit f5528eab3ec2bdf2a241865df445c229cd87b387)
+---
+ types/wlr_input_method_v2.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/types/wlr_input_method_v2.c b/types/wlr_input_method_v2.c
+index a9501654..39e8d89b 100644
+--- a/types/wlr_input_method_v2.c
++++ b/types/wlr_input_method_v2.c
+@@ -355,14 +355,14 @@ static void keyboard_grab_send_repeat_info(
+ static void handle_keyboard_keymap(struct wl_listener *listener, void *data) {
+ 	struct wlr_input_method_keyboard_grab_v2 *keyboard_grab =
+ 		wl_container_of(listener, keyboard_grab, keyboard_keymap);
+-	keyboard_grab_send_keymap(keyboard_grab, data);
++	keyboard_grab_send_keymap(keyboard_grab, keyboard_grab->keyboard);
+ }
+ 
+ static void handle_keyboard_repeat_info(struct wl_listener *listener,
+ 		void *data) {
+ 	struct wlr_input_method_keyboard_grab_v2 *keyboard_grab =
+ 		wl_container_of(listener, keyboard_grab, keyboard_repeat_info);
+-	keyboard_grab_send_repeat_info(keyboard_grab, data);
++	keyboard_grab_send_repeat_info(keyboard_grab, keyboard_grab->keyboard);
+ }
+ 
+ static void handle_keyboard_destroy(struct wl_listener *listener,

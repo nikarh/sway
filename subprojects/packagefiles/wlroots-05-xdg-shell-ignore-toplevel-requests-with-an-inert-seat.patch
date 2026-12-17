@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tudor Brindus <me@tbrindus.ca>
+Date: Tue, 8 Dec 2026 13:51:44 -0500
+Subject: [PATCH] xdg-shell: ignore toplevel requests with an inert seat
+
+Since 86c30b87 removed `wlr_seat_validate_grab_serial`,
+`xdg_toplevel.move`, `xdg_toplevel.resize`, and
+`xdg_toplevel.show_window_menu` emit their request events with
+`seat` unchecked. When a client passes an inert `wl_seat` (made inert
+on seat destroy since 3898bb48), `wlr_seat_client_from_resource`
+returns NULL, which compositors dereference.
+
+Ignore these requests when `seat` is NULL, after protocol error
+checks, matching other seat handlers.
+
+(cherry picked from commit 6f9285c04ec26cb03ce77e2eb6fd7a8711772b5a)
+---
+ types/xdg_shell/wlr_xdg_toplevel.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/types/xdg_shell/wlr_xdg_toplevel.c b/types/xdg_shell/wlr_xdg_toplevel.c
+index 1b33916e..ae734fef 100644
+--- a/types/xdg_shell/wlr_xdg_toplevel.c
++++ b/types/xdg_shell/wlr_xdg_toplevel.c
+@@ -274,6 +274,10 @@ static void xdg_toplevel_handle_show_window_menu(struct wl_client *client,
+ 		return;
+ 	}
+ 
++	if (!seat) {
++		return;
++	}
++
+ 	struct wlr_xdg_toplevel_show_window_menu_event event = {
+ 		.toplevel = toplevel,
+ 		.seat = seat,
+@@ -300,6 +304,10 @@ static void xdg_toplevel_handle_move(struct wl_client *client,
+ 		return;
+ 	}
+ 
++	if (!seat) {
++		return;
++	}
++
+ 	struct wlr_xdg_toplevel_move_event event = {
+ 		.toplevel = toplevel,
+ 		.seat = seat,
+@@ -332,6 +340,10 @@ static void xdg_toplevel_handle_resize(struct wl_client *client,
+ 		return;
+ 	}
+ 
++	if (!seat) {
++		return;
++	}
++
+ 	struct wlr_xdg_toplevel_resize_event event = {
+ 		.toplevel = toplevel,
+ 		.seat = seat,
