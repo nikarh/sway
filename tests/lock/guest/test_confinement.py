@@ -9,7 +9,7 @@ import lib
 from lib import *
 
 LOCKER = TEST + "/locker"
-EVIL = "/home/me/evil"
+FOREIGN = "/home/me/foreign"
 HYPRLOCK = f"/usr/bin/hyprlock -v -c {CONFIG}"
 
 # Sets up an own file system in /tmp/new, like a container, with a fake /usr/bin/hyprlock
@@ -29,24 +29,24 @@ def run():
     set_rules(ONLY_HYPRLOCK)
     start_sway()
     configure()
-    prepare_evil()
-    for test in (the_real_one, other_programs, fakes, injected_code, keys_and_memory, after_a_crash, changed_rules):
+    prepare_foreign_library()
+    for test in (the_real_one, other_programs, fakes, foreign_code, keys_and_memory, after_a_crash, changed_rules):
         part(test.__doc__)
         test()
         kill()
     check("sway is still running", lib.sway.poll() is None)
 
 
-def prepare_evil():
-    """evil.so under all the names that graphics drivers are loaded by"""
+def prepare_foreign_library():
+    """A library that does not belong in the lock screen, under all the names graphics drivers load by"""
     root(f"""
-        mkdir -p {EVIL} && cd {EVIL}
-        for name in evil.so dri_gbm.so virtio_gpu_dri.so swrast_dri.so kms_swrast_dri.so; do cp {TEST}/evil.so $name; done
-        touch /tmp/evil.log && chmod 666 /tmp/evil.log && chown -R me:me /home/me
+        mkdir -p {FOREIGN} && cd {FOREIGN}
+        for name in foreign.so dri_gbm.so virtio_gpu_dri.so swrast_dri.so kms_swrast_dri.so; do cp {TEST}/foreign.so $name; done
+        touch /tmp/foreign.log && chmod 666 /tmp/foreign.log && chown -R me:me /home/me
     """)
-    for directory in (EVIL, "/dev/shm/evil", "/var/tmp/evil"):
-        shell(f"[ -d {directory} ] || cp -r {EVIL} {directory}")
-        write_driver(f"{directory}/driver.json", f"{directory}/evil.so")
+    for directory in (FOREIGN, "/dev/shm/foreign", "/var/tmp/foreign"):
+        shell(f"[ -d {directory} ] || cp -r {FOREIGN} {directory}")
+        write_driver(f"{directory}/driver.json", f"{directory}/foreign.so")
 
 
 def write_driver(path, library):
@@ -54,9 +54,9 @@ def write_driver(path, library):
 
 
 def loaded_in():
-    """The profiles in which evil.so was loaded since the last call"""
-    profiles = open("/tmp/evil.log").read().splitlines()
-    open("/tmp/evil.log", "w").close()
+    """The profiles in which foreign.so was loaded since the last call"""
+    profiles = open("/tmp/foreign.log").read().splitlines()
+    open("/tmp/foreign.log", "w").close()
     return profiles
 
 
@@ -112,7 +112,7 @@ def fakes():
 
 
 def lock_with(variables, setup=""):
-    """Starts the real one, types the password. Returns where evil.so was loaded, and the output"""
+    """Starts the real one, types the password. Returns where foreign.so was loaded, and the output"""
     loaded_in()
     with open("/tmp/hyprlock.log", "w") as log:
         start("bash", "-c", f"{setup} {variables} exec {HYPRLOCK}", output=log)
@@ -126,33 +126,33 @@ def lock_with(variables, setup=""):
     return loaded_in(), tail("/tmp/hyprlock.log", 10**7)
 
 
-def injected_code():
+def foreign_code():
     """Code of others in the real lock screen"""
     session = f"{lib.profile} (enforce)"
     lock_with("")
     check("(it locks and unlocks this way)", lock_with.worked)
 
-    shell(f"LD_PRELOAD={EVIL}/evil.so /usr/bin/true")
+    shell(f"LD_PRELOAD={FOREIGN}/foreign.so /usr/bin/true")
     check("(LD_PRELOAD works with other programs)", loaded_in() == [session])
-    profiles, _ = lock_with(f"LD_PRELOAD={EVIL}/evil.so LD_AUDIT={EVIL}/evil.so LD_LIBRARY_PATH={EVIL}")
+    profiles, _ = lock_with(f"LD_PRELOAD={FOREIGN}/foreign.so LD_AUDIT={FOREIGN}/foreign.so LD_LIBRARY_PATH={FOREIGN}")
     check("not with LD_PRELOAD, LD_AUDIT or LD_LIBRARY_PATH", "hyprlock (enforce)" not in profiles, profiles)
 
-    shell(f"__EGL_VENDOR_LIBRARY_FILENAMES={EVIL}/driver.json timeout 2 ~/copy -c {CONFIG}")
+    shell(f"__EGL_VENDOR_LIBRARY_FILENAMES={FOREIGN}/driver.json timeout 2 ~/copy -c {CONFIG}")
     check("(as a graphics driver it works with a copy)", session in loaded_in())
-    for directory in (EVIL, "/dev/shm/evil", "/var/tmp/evil"):
+    for directory in (FOREIGN, "/dev/shm/foreign", "/var/tmp/foreign"):
         profiles, _ = lock_with(f"__EGL_VENDOR_LIBRARY_FILENAMES={directory}/driver.json")
         check(f"not as a graphics driver from {directory}", "hyprlock (enforce)" not in profiles, profiles)
-        profiles, _ = lock_with(f"GBM_BACKENDS_PATH={directory} LIBGL_DRIVERS_PATH={directory} GBM_BACKEND=evil")
+        profiles, _ = lock_with(f"GBM_BACKENDS_PATH={directory} LIBGL_DRIVERS_PATH={directory} GBM_BACKEND=foreign")
         check(f"nor as another part of it from {directory}", "hyprlock (enforce)" not in profiles, profiles)
 
-    # The path of a file in a file system that isn't mounted any more starts there: this one is /usr/lib/evil.so
-    write_driver(f"{EVIL}/detached.json", "/proc/self/fd/9/evil.so")
+    # The path of a file in a file system that isn't mounted any more starts there: this one is /usr/lib/foreign.so
+    write_driver(f"{FOREIGN}/detached.json", "/proc/self/fd/9/foreign.so")
     loaded_in()
     in_namespace(
         f"""mkdir -p /tmp/detached && mount -t tmpfs tmpfs /tmp/detached && mkdir -p /tmp/detached/usr/lib &&
-        cp {EVIL}/evil.so /tmp/detached/usr/lib && exec 9< /tmp/detached/usr/lib && umount -l /tmp/detached""",
-        f"""python3 -c 'import ctypes; ctypes.CDLL("/proc/self/fd/9/evil.so")'
-        __EGL_VENDOR_LIBRARY_FILENAMES={EVIL}/detached.json timeout -s KILL 3 {HYPRLOCK}""",
+        cp {FOREIGN}/foreign.so /tmp/detached/usr/lib && exec 9< /tmp/detached/usr/lib && umount -l /tmp/detached""",
+        f"""python3 -c 'import ctypes; ctypes.CDLL("/proc/self/fd/9/foreign.so")'
+        __EGL_VENDOR_LIBRARY_FILENAMES={FOREIGN}/detached.json timeout -s KILL 3 {HYPRLOCK}""",
     )
     profiles = loaded_in()
     check("(a detached file can be loaded)", session in profiles, profiles)

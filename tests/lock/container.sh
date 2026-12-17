@@ -65,7 +65,7 @@ cc -I/usr/include/libdrm -o /opt/test/capture capture.c {dmabuf,copycapture,caps
 	-lwayland-client -lgbm
 cc -o /opt/test/watch watch.c screencopy-protocol.c -lwayland-client
 cc -o /opt/test/locker locker.c {lock,alpha}-protocol.c -lwayland-client
-cc -shared -fPIC -o /opt/test/evil.so evil.c
+cc -shared -fPIC -o /opt/test/foreign.so foreign.c
 
 echo "Making the disk"
 cp $TESTS/guest/* /opt/test/

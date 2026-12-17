@@ -5,7 +5,7 @@
 __attribute__((constructor)) static void loaded(void) {
 	char label[256];
 	int in = open("/proc/self/attr/current", O_RDONLY);
-	int out = open("/tmp/evil.log", O_WRONLY | O_APPEND);
+	int out = open("/tmp/foreign.log", O_WRONLY | O_APPEND);
 	ssize_t length = read(in, label, sizeof(label));
 	if (length > 0) {
 		write(out, label, length);
