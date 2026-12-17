@@ -557,6 +557,8 @@ struct sway_config {
 	int gaps_inner;
 	struct side_gaps gaps_outer;
 
+	list_t *env; // char *, "NAME=value" for the programs sway starts
+
 	list_t *config_chain;
 	bool user_config_path;
 	const char *current_config_path;
@@ -648,6 +650,12 @@ void config_add_swaynag_warning(char *fmt, ...) _SWAY_ATTRIB_PRINTF(1, 2);
  * Free config struct
  */
 void free_config(struct sway_config *config);
+
+/**
+ * Sets the variables from env_file. Only for a forked child, before its exec:
+ * sway itself must not get them.
+ */
+void apply_env_in_child(void);
 
 void free_sway_variable(struct sway_variable *var);
 

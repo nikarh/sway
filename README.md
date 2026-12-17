@@ -27,8 +27,13 @@ The mouse pointer only shows up once it's used. It used to appear over that pict
 `swaymsg reload` also finds fonts that were installed or removed since sway started. The titlebars used to keep the
 replacement font until the next login.
 
+`env_file` sets variables for the programs sway starts, and not for sway itself. A login script like `~/.profile` runs
+before sway, so any program that can edit it can replace sway at the next login. This file is only read: the login can
+start sway without running anything from home, and the programs still get their variables.
+
 | In the config | |
 |---|---|
+| `env_file <path>` | variables for the programs sway starts, one `NAME=value` per line. Read at the start and with every reload |
 | `inherited_frame_fade <ms>` | how long the fade takes, 600 by default, 0 to switch without one |
 | `inherited_frame_timeout <ms>` | how long to wait for the wallpaper, 2000 by default. A login screen needs more: its client has to start before the splash fades |
 
