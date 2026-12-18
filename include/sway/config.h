@@ -503,6 +503,12 @@ struct sway_config {
 	list_t *seat_configs;
 	list_t *criteria;
 	list_t *no_focus;
+
+	// Blur behind surfaces that ask for it (ext-background-effect-v1)
+	int blur_passes;
+	float blur_offset;
+	list_t *blur_layer_rules; // struct blur_layer_rule
+
 	list_t *active_bar_modifiers;
 	struct sway_mode *current_mode;
 	struct bar_config *current_bar;
@@ -645,6 +651,21 @@ void run_deferred_bindings(void);
  * Adds a warning entry to the swaynag instance used for errors.
  */
 void config_add_swaynag_warning(char *fmt, ...) _SWAY_ATTRIB_PRINTF(1, 2);
+
+struct blur_layer_rule {
+	char *namespace;
+	bool enabled;
+};
+
+/**
+ * Applies the blur strength and the layer rules to the scene.
+ */
+void apply_blur_config(void);
+
+/**
+ * Whether layer surfaces of this namespace may have blur behind them.
+ */
+bool config_layer_blur_allowed(const char *namespace);
 
 /**
  * Free config struct

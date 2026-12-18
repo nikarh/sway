@@ -1,0 +1,685 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nikolay Arhipov <n@arhipov.net>
+Date: Sat, 19 Dec 2026 00:56:46 +0200
+Subject: [PATCH] render: a dual Kawase blur step, in GLES2 and Vulkan
+
+wlr_render_pass_add_blur_sample() draws one down- or up-sample step of a dual
+Kawase blur. Both renderers have the same shader, so a blur looks the same
+whichever one runs. features.blur says whether a renderer has it: pixman
+doesn't.
+---
+ include/render/gles2.h                  |  12 +++
+ include/render/vulkan.h                 |   8 ++
+ include/wlr/render/interface.h          |   3 +
+ include/wlr/render/pass.h               |  31 +++++++
+ include/wlr/render/wlr_renderer.h       |   4 +
+ render/gles2/pass.c                     |  45 ++++++++++
+ render/gles2/renderer.c                 |  30 +++++++
+ render/gles2/shaders/blur.frag          |  35 ++++++++
+ render/gles2/shaders/blur_external.frag |  37 ++++++++
+ render/gles2/shaders/meson.build        |   2 +
+ render/pass.c                           |   6 ++
+ render/vulkan/pass.c                    | 109 ++++++++++++++++++++++++
+ render/vulkan/renderer.c                |  31 +++++++
+ render/vulkan/shaders/blur.frag         |  44 ++++++++++
+ render/vulkan/shaders/meson.build       |   1 +
+ 15 files changed, 398 insertions(+)
+ create mode 100644 render/gles2/shaders/blur.frag
+ create mode 100644 render/gles2/shaders/blur_external.frag
+ create mode 100644 render/vulkan/shaders/blur.frag
+
+diff --git a/include/render/gles2.h b/include/render/gles2.h
+index 6b852dc..ba0d1ad 100644
+--- a/include/render/gles2.h
++++ b/include/render/gles2.h
+@@ -37,6 +37,16 @@ struct wlr_gles2_tex_shader {
+ 	GLint pos_attrib;
+ };
+ 
++struct wlr_gles2_blur_shader {
++	GLuint program;
++	GLint proj;
++	GLint tex_proj;
++	GLint tex;
++	GLint offset;
++	GLint step;
++	GLint pos_attrib;
++};
++
+ struct wlr_gles2_renderer {
+ 	struct wlr_renderer wlr_renderer;
+ 
+@@ -83,6 +93,8 @@ struct wlr_gles2_renderer {
+ 		struct wlr_gles2_tex_shader tex_rgba;
+ 		struct wlr_gles2_tex_shader tex_rgbx;
+ 		struct wlr_gles2_tex_shader tex_ext;
++		struct wlr_gles2_blur_shader blur;
++		struct wlr_gles2_blur_shader blur_ext;
+ 	} shaders;
+ 
+ 	struct wl_list buffers; // wlr_gles2_buffer.link
+diff --git a/include/render/vulkan.h b/include/render/vulkan.h
+index f96619f..7969bd4 100644
+--- a/include/render/vulkan.h
++++ b/include/render/vulkan.h
+@@ -166,6 +166,7 @@ enum wlr_vk_texture_transform {
+ enum wlr_vk_shader_source {
+ 	WLR_VK_SHADER_SOURCE_TEXTURE,
+ 	WLR_VK_SHADER_SOURCE_SINGLE_COLOR,
++	WLR_VK_SHADER_SOURCE_BLUR,
+ };
+ 
+ // Constants used to pick the color transform for the blend-to-output
+@@ -186,6 +187,8 @@ struct wlr_vk_pipeline_key {
+ 
+ 	// only used if source is texture
+ 	enum wlr_vk_texture_transform texture_transform;
++	// only used if source is blur
++	enum wlr_render_blur_step blur_step;
+ };
+ 
+ struct wlr_vk_pipeline {
+@@ -301,6 +304,7 @@ struct wlr_vk_renderer {
+ 	VkShaderModule vert_module;
+ 	VkShaderModule tex_frag_module;
+ 	VkShaderModule quad_frag_module;
++	VkShaderModule blur_frag_module;
+ 	VkShaderModule output_module;
+ 
+ 	struct wl_list pipeline_layouts; // struct wlr_vk_pipeline_layout.link
+@@ -370,6 +374,10 @@ struct wlr_vk_frag_texture_pcr_data {
+ 	float luminance_multiplier;
+ };
+ 
++struct wlr_vk_frag_blur_pcr_data {
++	float offset[2];
++};
++
+ struct wlr_vk_frag_output_pcr_data {
+ 	float matrix[4][4]; // only a 3x3 subset is used
+ 	float lut_3d_offset;
+diff --git a/include/wlr/render/interface.h b/include/wlr/render/interface.h
+index 89f6de9..d00eeb9 100644
+--- a/include/wlr/render/interface.h
++++ b/include/wlr/render/interface.h
+@@ -62,6 +62,9 @@ struct wlr_render_pass_impl {
+ 	/* Implementers are also guaranteed that options->box is nonempty */
+ 	void (*add_rect)(struct wlr_render_pass *pass,
+ 		const struct wlr_render_rect_options *options);
++	/* Optional, see features.blur in struct wlr_renderer */
++	void (*add_blur_sample)(struct wlr_render_pass *pass,
++		const struct wlr_render_blur_options *options);
+ };
+ 
+ struct wlr_render_timer {
+diff --git a/include/wlr/render/pass.h b/include/wlr/render/pass.h
+index 61ab771..7ed5c01 100644
+--- a/include/wlr/render/pass.h
++++ b/include/wlr/render/pass.h
+@@ -157,4 +157,35 @@ struct wlr_render_rect_options {
+ void wlr_render_pass_add_rect(struct wlr_render_pass *render_pass,
+ 	const struct wlr_render_rect_options *options);
+ 
++/**
++ * One step of a dual Kawase blur.
++ */
++enum wlr_render_blur_step {
++	/* Down-sample: five taps, the centre weighted four times */
++	WLR_RENDER_BLUR_DOWN,
++	/* Up-sample: eight taps in a diamond, the diagonal ones weighted twice */
++	WLR_RENDER_BLUR_UP,
++};
++
++struct wlr_render_blur_options {
++	/* Source texture, sampled bilinearly and clamped to its edges */
++	struct wlr_texture *texture;
++	/* Destination coordinates, width/height default to the texture size */
++	struct wlr_box dst_box;
++	/* Clip region, leave NULL to disable clipping */
++	const pixman_region32_t *clip;
++	enum wlr_render_blur_step step;
++	/* Distance of the taps from the centre, in texture coordinates (0..1) */
++	float offset_x, offset_y;
++};
++
++/**
++ * Render one dual Kawase blur step of a texture over the whole destination
++ * box. The values are written as they are: no color conversion, no blending.
++ *
++ * Only supported if features.blur is set in struct wlr_renderer.
++ */
++void wlr_render_pass_add_blur_sample(struct wlr_render_pass *render_pass,
++	const struct wlr_render_blur_options *options);
++
+ #endif
+diff --git a/include/wlr/render/wlr_renderer.h b/include/wlr/render/wlr_renderer.h
+index 902d756..7b86258 100644
+--- a/include/wlr/render/wlr_renderer.h
++++ b/include/wlr/render/wlr_renderer.h
+@@ -57,6 +57,10 @@ struct wlr_renderer {
+ 		 * See struct wlr_drm_syncobj_timeline.
+ 		 */
+ 		bool timeline;
++		/**
++		 * Whether render passes support wlr_render_pass_add_blur_sample().
++		 */
++		bool blur;
+ 	} features;
+ 
+ 	struct {
+diff --git a/render/gles2/pass.c b/render/gles2/pass.c
+index a70ea13..a6f33e4 100644
+--- a/render/gles2/pass.c
++++ b/render/gles2/pass.c
+@@ -284,10 +284,55 @@ static void render_pass_add_rect(struct wlr_render_pass *wlr_pass,
+ 	pop_gles2_debug(renderer);
+ }
+ 
++static void render_pass_add_blur_sample(struct wlr_render_pass *wlr_pass,
++		const struct wlr_render_blur_options *options) {
++	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
++	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
++	struct wlr_gles2_texture *texture = gles2_get_texture(options->texture);
++
++	struct wlr_gles2_blur_shader *shader = &renderer->shaders.blur;
++	if (texture->target == GL_TEXTURE_EXTERNAL_OES) {
++		shader = &renderer->shaders.blur_ext;
++	}
++	if (shader->program == 0) {
++		wlr_log(WLR_ERROR, "No blur shader for this texture");
++		return;
++	}
++
++	struct wlr_box dst_box = options->dst_box;
++	if (wlr_box_empty(&dst_box)) {
++		dst_box.width = options->texture->width;
++		dst_box.height = options->texture->height;
++	}
++	struct wlr_fbox src_fbox = { .width = 1, .height = 1 };
++
++	push_gles2_debug(renderer);
++
++	setup_blending(WLR_RENDER_BLEND_MODE_NONE);
++	glUseProgram(shader->program);
++
++	glActiveTexture(GL_TEXTURE0);
++	glBindTexture(texture->target, texture->tex);
++	glTexParameteri(texture->target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++	glTexParameteri(texture->target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++
++	glUniform1i(shader->tex, 0);
++	glUniform2f(shader->offset, options->offset_x, options->offset_y);
++	glUniform1i(shader->step, options->step == WLR_RENDER_BLUR_UP ? 1 : 0);
++	set_proj_matrix(shader->proj, pass->projection_matrix, &dst_box);
++	set_tex_matrix(shader->tex_proj, WL_OUTPUT_TRANSFORM_NORMAL, &src_fbox);
++
++	render(&dst_box, options->clip, shader->pos_attrib);
++
++	glBindTexture(texture->target, 0);
++	pop_gles2_debug(renderer);
++}
++
+ static const struct wlr_render_pass_impl render_pass_impl = {
+ 	.submit = render_pass_submit,
+ 	.add_texture = render_pass_add_texture,
+ 	.add_rect = render_pass_add_rect,
++	.add_blur_sample = render_pass_add_blur_sample,
+ };
+ 
+ static const char *reset_status_str(GLenum status) {
+diff --git a/render/gles2/renderer.c b/render/gles2/renderer.c
+index e362dae..b0ce5cf 100644
+--- a/render/gles2/renderer.c
++++ b/render/gles2/renderer.c
+@@ -25,6 +25,8 @@
+ #include "tex_rgba_frag_src.h"
+ #include "tex_rgbx_frag_src.h"
+ #include "tex_external_frag_src.h"
++#include "blur_frag_src.h"
++#include "blur_external_frag_src.h"
+ 
+ static const struct wlr_renderer_impl renderer_impl;
+ static const struct wlr_render_timer_impl render_timer_impl;
+@@ -219,6 +221,8 @@ static void gles2_destroy(struct wlr_renderer *wlr_renderer) {
+ 	glDeleteProgram(renderer->shaders.tex_rgba.program);
+ 	glDeleteProgram(renderer->shaders.tex_rgbx.program);
+ 	glDeleteProgram(renderer->shaders.tex_ext.program);
++	glDeleteProgram(renderer->shaders.blur.program);
++	glDeleteProgram(renderer->shaders.blur_ext.program);
+ 	pop_gles2_debug(renderer);
+ 
+ 	if (renderer->exts.KHR_debug) {
+@@ -425,6 +429,15 @@ static GLuint compile_shader(struct wlr_gles2_renderer *renderer,
+ 	return shader;
+ }
+ 
++static void get_blur_shader_locations(struct wlr_gles2_blur_shader *shader, GLuint prog) {
++	shader->proj = glGetUniformLocation(prog, "proj");
++	shader->tex_proj = glGetUniformLocation(prog, "tex_proj");
++	shader->tex = glGetUniformLocation(prog, "tex");
++	shader->offset = glGetUniformLocation(prog, "offset");
++	shader->step = glGetUniformLocation(prog, "blur_step");
++	shader->pos_attrib = glGetAttribLocation(prog, "pos");
++}
++
+ static GLuint link_program(struct wlr_gles2_renderer *renderer,
+ 		const GLchar *vert_src, const GLchar *frag_src) {
+ 	push_gles2_debug(renderer);
+@@ -677,6 +690,21 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
+ 		renderer->shaders.tex_ext.pos_attrib = glGetAttribLocation(prog, "pos");
+ 	}
+ 
++	// Blur is optional: without its shaders, the renderer works as before
++	renderer->shaders.blur.program = prog =
++		link_program(renderer, common_vert_src, blur_frag_src);
++	if (prog) {
++		get_blur_shader_locations(&renderer->shaders.blur, prog);
++		renderer->wlr_renderer.features.blur = true;
++	}
++	if (prog && renderer->exts.OES_egl_image_external) {
++		renderer->shaders.blur_ext.program = prog =
++			link_program(renderer, common_vert_src, blur_external_frag_src);
++		if (prog) {
++			get_blur_shader_locations(&renderer->shaders.blur_ext, prog);
++		}
++	}
++
+ 	pop_gles2_debug(renderer);
+ 
+ 	wlr_egl_unset_current(renderer->egl);
+@@ -697,6 +725,8 @@ error:
+ 	glDeleteProgram(renderer->shaders.tex_rgba.program);
+ 	glDeleteProgram(renderer->shaders.tex_rgbx.program);
+ 	glDeleteProgram(renderer->shaders.tex_ext.program);
++	glDeleteProgram(renderer->shaders.blur.program);
++	glDeleteProgram(renderer->shaders.blur_ext.program);
+ 
+ 	pop_gles2_debug(renderer);
+ 
+diff --git a/render/gles2/shaders/blur.frag b/render/gles2/shaders/blur.frag
+new file mode 100644
+index 0000000..916a681
+--- /dev/null
++++ b/render/gles2/shaders/blur.frag
+@@ -0,0 +1,35 @@
++// One step of a dual Kawase blur. Keep it in step with
++// render/vulkan/shaders/blur.frag: both renderers must look the same.
++#ifdef GL_FRAGMENT_PRECISION_HIGH
++precision highp float;
++#else
++precision mediump float;
++#endif
++
++varying vec2 v_texcoord;
++uniform sampler2D tex;
++uniform vec2 offset;
++uniform int blur_step; // 0: down, 1: up
++
++void main() {
++	vec2 uv = v_texcoord;
++	vec2 o = offset;
++	if (blur_step == 0) {
++		vec4 sum = texture2D(tex, uv) * 4.0;
++		sum += texture2D(tex, uv - o);
++		sum += texture2D(tex, uv + o);
++		sum += texture2D(tex, uv + vec2(o.x, -o.y));
++		sum += texture2D(tex, uv + vec2(-o.x, o.y));
++		gl_FragColor = sum / 8.0;
++	} else {
++		vec4 sum = texture2D(tex, uv + vec2(-2.0 * o.x, 0.0));
++		sum += texture2D(tex, uv + vec2(-o.x, o.y)) * 2.0;
++		sum += texture2D(tex, uv + vec2(0.0, 2.0 * o.y));
++		sum += texture2D(tex, uv + vec2(o.x, o.y)) * 2.0;
++		sum += texture2D(tex, uv + vec2(2.0 * o.x, 0.0));
++		sum += texture2D(tex, uv + vec2(o.x, -o.y)) * 2.0;
++		sum += texture2D(tex, uv + vec2(0.0, -2.0 * o.y));
++		sum += texture2D(tex, uv + vec2(-o.x, -o.y)) * 2.0;
++		gl_FragColor = sum / 12.0;
++	}
++}
+diff --git a/render/gles2/shaders/blur_external.frag b/render/gles2/shaders/blur_external.frag
+new file mode 100644
+index 0000000..7690cb5
+--- /dev/null
++++ b/render/gles2/shaders/blur_external.frag
+@@ -0,0 +1,37 @@
++#extension GL_OES_EGL_image_external : require
++// The same as blur.frag, for external textures.
++// One step of a dual Kawase blur. Keep it in step with
++// render/vulkan/shaders/blur.frag: both renderers must look the same.
++#ifdef GL_FRAGMENT_PRECISION_HIGH
++precision highp float;
++#else
++precision mediump float;
++#endif
++
++varying vec2 v_texcoord;
++uniform samplerExternalOES tex;
++uniform vec2 offset;
++uniform int blur_step; // 0: down, 1: up
++
++void main() {
++	vec2 uv = v_texcoord;
++	vec2 o = offset;
++	if (blur_step == 0) {
++		vec4 sum = texture2D(tex, uv) * 4.0;
++		sum += texture2D(tex, uv - o);
++		sum += texture2D(tex, uv + o);
++		sum += texture2D(tex, uv + vec2(o.x, -o.y));
++		sum += texture2D(tex, uv + vec2(-o.x, o.y));
++		gl_FragColor = sum / 8.0;
++	} else {
++		vec4 sum = texture2D(tex, uv + vec2(-2.0 * o.x, 0.0));
++		sum += texture2D(tex, uv + vec2(-o.x, o.y)) * 2.0;
++		sum += texture2D(tex, uv + vec2(0.0, 2.0 * o.y));
++		sum += texture2D(tex, uv + vec2(o.x, o.y)) * 2.0;
++		sum += texture2D(tex, uv + vec2(2.0 * o.x, 0.0));
++		sum += texture2D(tex, uv + vec2(o.x, -o.y)) * 2.0;
++		sum += texture2D(tex, uv + vec2(0.0, -2.0 * o.y));
++		sum += texture2D(tex, uv + vec2(-o.x, -o.y)) * 2.0;
++		gl_FragColor = sum / 12.0;
++	}
++}
+diff --git a/render/gles2/shaders/meson.build b/render/gles2/shaders/meson.build
+index 1e649f7..f1bf766 100644
+--- a/render/gles2/shaders/meson.build
++++ b/render/gles2/shaders/meson.build
+@@ -7,6 +7,8 @@ shaders = [
+ 	'tex_rgba.frag',
+ 	'tex_rgbx.frag',
+ 	'tex_external.frag',
++	'blur.frag',
++	'blur_external.frag',
+ ]
+ 
+ foreach name : shaders
+diff --git a/render/pass.c b/render/pass.c
+index 23bdf96..3ae0889 100644
+--- a/render/pass.c
++++ b/render/pass.c
+@@ -34,6 +34,12 @@ void wlr_render_pass_add_rect(struct wlr_render_pass *render_pass,
+ 	render_pass->impl->add_rect(render_pass, options);
+ }
+ 
++void wlr_render_pass_add_blur_sample(struct wlr_render_pass *render_pass,
++		const struct wlr_render_blur_options *options) {
++	assert(render_pass->impl->add_blur_sample != NULL);
++	render_pass->impl->add_blur_sample(render_pass, options);
++}
++
+ void wlr_render_texture_options_get_src_box(const struct wlr_render_texture_options *options,
+ 		struct wlr_fbox *box) {
+ 	*box = options->src_box;
+diff --git a/render/vulkan/pass.c b/render/vulkan/pass.c
+index 503e37c..60efb5e 100644
+--- a/render/vulkan/pass.c
++++ b/render/vulkan/pass.c
+@@ -981,10 +981,119 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
+ 	}
+ }
+ 
++static void render_pass_add_blur_sample(struct wlr_render_pass *wlr_pass,
++		const struct wlr_render_blur_options *options) {
++	struct wlr_vk_render_pass *pass = get_render_pass(wlr_pass);
++	struct wlr_vk_renderer *renderer = pass->renderer;
++	VkCommandBuffer cb = pass->command_buffer->vk;
++
++	struct wlr_vk_texture *texture = vulkan_get_texture(options->texture);
++	assert(texture->renderer == renderer);
++	assert(!vulkan_format_is_ycbcr(texture->format));
++
++	if (texture->dmabuf_imported && !texture->owned) {
++		// See render_pass_add_texture()
++		texture->owned = true;
++		assert(texture->foreign_link.prev == NULL);
++		assert(texture->foreign_link.next == NULL);
++		wl_list_insert(&renderer->foreign_textures, &texture->foreign_link);
++	}
++
++	struct wlr_box dst_box = options->dst_box;
++	if (wlr_box_empty(&dst_box)) {
++		dst_box.width = options->texture->width;
++		dst_box.height = options->texture->height;
++	}
++
++	float proj[9], matrix[9];
++	wlr_matrix_identity(proj);
++	wlr_matrix_project_box(matrix, &dst_box, WL_OUTPUT_TRANSFORM_NORMAL, proj);
++	wlr_matrix_multiply(matrix, pass->projection, matrix);
++
++	struct wlr_vk_vert_pcr_data vert_pcr_data = {
++		.uv_off = { 0, 0 },
++		.uv_size = { 1, 1 },
++	};
++	encode_proj_matrix(matrix, vert_pcr_data.mat4);
++
++	struct wlr_vk_pipeline *pipe = setup_get_or_create_pipeline(
++		pass->render_setup,
++		&(struct wlr_vk_pipeline_key) {
++			.source = WLR_VK_SHADER_SOURCE_BLUR,
++			.layout = {
++				.filter_mode = WLR_SCALE_FILTER_BILINEAR,
++			},
++			.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
++			.blur_step = options->step,
++		});
++	if (!pipe) {
++		pass->failed = true;
++		return;
++	}
++
++	struct wlr_vk_texture_view *view =
++		vulkan_texture_get_or_create_view(texture, pipe->layout, false);
++	if (!view) {
++		pass->failed = true;
++		return;
++	}
++
++	struct wlr_vk_frag_blur_pcr_data frag_pcr_data = {
++		.offset = { options->offset_x, options->offset_y },
++	};
++
++	bind_pipeline(pass, pipe->vk);
++	vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
++		pipe->layout->vk, 0, 1, &view->ds, 0, NULL);
++	vkCmdPushConstants(cb, pipe->layout->vk,
++		VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(vert_pcr_data), &vert_pcr_data);
++	vkCmdPushConstants(cb, pipe->layout->vk,
++		VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(vert_pcr_data),
++		sizeof(frag_pcr_data), &frag_pcr_data);
++
++	pixman_region32_t clip;
++	get_clip_region(pass, options->clip, &clip);
++	pixman_region32_intersect_rect(&clip, &clip,
++		dst_box.x, dst_box.y, dst_box.width, dst_box.height);
++
++	int clip_rects_len;
++	const pixman_box32_t *clip_rects = pixman_region32_rectangles(&clip, &clip_rects_len);
++	for (int i = 0; i < clip_rects_len; i++) {
++		VkRect2D rect;
++		convert_pixman_box_to_vk_rect(&clip_rects[i], &rect);
++		vkCmdSetScissor(cb, 0, 1, &rect);
++		vkCmdDraw(cb, 4, 1, 0, 0);
++
++		struct wlr_box box = {
++			.x = clip_rects[i].x1,
++			.y = clip_rects[i].y1,
++			.width = clip_rects[i].x2 - clip_rects[i].x1,
++			.height = clip_rects[i].y2 - clip_rects[i].y1,
++		};
++		render_pass_mark_box_updated(pass, &box);
++	}
++	pixman_region32_fini(&clip);
++
++	texture->last_used_cb = pass->command_buffer;
++
++	if (texture->dmabuf_imported) {
++		struct wlr_vk_render_pass_texture *pass_texture =
++			wl_array_add(&pass->textures, sizeof(*pass_texture));
++		if (pass_texture == NULL) {
++			pass->failed = true;
++			return;
++		}
++		*pass_texture = (struct wlr_vk_render_pass_texture){
++			.texture = texture,
++		};
++	}
++}
++
+ static const struct wlr_render_pass_impl render_pass_impl = {
+ 	.submit = render_pass_submit,
+ 	.add_rect = render_pass_add_rect,
+ 	.add_texture = render_pass_add_texture,
++	.add_blur_sample = render_pass_add_blur_sample,
+ };
+ 
+ 
+diff --git a/render/vulkan/renderer.c b/render/vulkan/renderer.c
+index da17a47..7245e5b 100644
+--- a/render/vulkan/renderer.c
++++ b/render/vulkan/renderer.c
+@@ -26,6 +26,7 @@
+ #include "render/vulkan/shaders/texture.frag.h"
+ #include "render/vulkan/shaders/quad.frag.h"
+ #include "render/vulkan/shaders/output.frag.h"
++#include "render/vulkan/shaders/blur.frag.h"
+ #include "types/wlr_buffer.h"
+ #include "util/time.h"
+ 
+@@ -1180,6 +1181,7 @@ static void vulkan_destroy(struct wlr_renderer *wlr_renderer) {
+ 	vkDestroyShaderModule(dev->dev, renderer->vert_module, NULL);
+ 	vkDestroyShaderModule(dev->dev, renderer->tex_frag_module, NULL);
+ 	vkDestroyShaderModule(dev->dev, renderer->quad_frag_module, NULL);
++	vkDestroyShaderModule(dev->dev, renderer->blur_frag_module, NULL);
+ 	vkDestroyShaderModule(dev->dev, renderer->output_module, NULL);
+ 
+ 	struct wlr_vk_pipeline_layout *pipeline_layout, *pipeline_layout_tmp;
+@@ -1689,6 +1691,11 @@ static bool pipeline_key_equals(const struct wlr_vk_pipeline_key *a,
+ 		return false;
+ 	}
+ 
++	if (a->source == WLR_VK_SHADER_SOURCE_BLUR &&
++			a->blur_step != b->blur_step) {
++		return false;
++	}
++
+ 	return true;
+ }
+ 
+@@ -1725,6 +1732,9 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
+ 	VkDevice dev = renderer->dev->dev;
+ 
+ 	uint32_t color_transform_type = key->texture_transform;
++	if (key->source == WLR_VK_SHADER_SOURCE_BLUR) {
++		color_transform_type = key->blur_step;
++	}
+ 
+ 	VkSpecializationMapEntry spec_entry = {
+ 		.constantID = 0,
+@@ -1765,6 +1775,15 @@ struct wlr_vk_pipeline *setup_get_or_create_pipeline(
+ 			.pSpecializationInfo = &specialization,
+ 		};
+ 		break;
++	case WLR_VK_SHADER_SOURCE_BLUR:
++		stages[1] = (VkPipelineShaderStageCreateInfo) {
++			.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
++			.stage = VK_SHADER_STAGE_FRAGMENT_BIT,
++			.module = renderer->blur_frag_module,
++			.pName = "main",
++			.pSpecializationInfo = &specialization,
++		};
++		break;
+ 	}
+ 
+ 	VkPipelineInputAssemblyStateCreateInfo assembly = {
+@@ -2233,6 +2252,17 @@ static bool init_static_render_data(struct wlr_vk_renderer *renderer) {
+ 		return false;
+ 	}
+ 
++	sinfo = (VkShaderModuleCreateInfo){
++		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
++		.codeSize = sizeof(blur_frag_data),
++		.pCode = blur_frag_data,
++	};
++	res = vkCreateShaderModule(dev, &sinfo, NULL, &renderer->blur_frag_module);
++	if (res != VK_SUCCESS) {
++		wlr_vk_error("Failed to create blur fragment shader module", res);
++		return false;
++	}
++
+ 	sinfo = (VkShaderModuleCreateInfo){
+ 		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+ 		.codeSize = sizeof(output_frag_data),
+@@ -2531,6 +2561,7 @@ struct wlr_renderer *vulkan_renderer_create_for_device(struct wlr_vk_device *dev
+ 	wlr_renderer_init(&renderer->wlr_renderer, &renderer_impl, WLR_BUFFER_CAP_DMABUF);
+ 	renderer->wlr_renderer.features.input_color_transform = true;
+ 	renderer->wlr_renderer.features.output_color_transform = true;
++	renderer->wlr_renderer.features.blur = true;
+ 	wl_list_init(&renderer->stage.buffers);
+ 	wl_list_init(&renderer->foreign_textures);
+ 	wl_list_init(&renderer->textures);
+diff --git a/render/vulkan/shaders/blur.frag b/render/vulkan/shaders/blur.frag
+new file mode 100644
+index 0000000..f2cc59f
+--- /dev/null
++++ b/render/vulkan/shaders/blur.frag
+@@ -0,0 +1,44 @@
++#version 450
++
++// One step of a dual Kawase blur. Keep it in step with
++// render/gles2/shaders/blur.frag: both renderers must look the same.
++
++layout(set = 0, binding = 0) uniform sampler2D tex;
++
++layout(location = 0) in vec2 uv;
++layout(location = 0) out vec4 out_color;
++
++// struct wlr_vk_frag_blur_pcr_data
++layout(push_constant) uniform UBO {
++	layout(offset = 80) vec2 offset;
++} data;
++
++// Matches enum wlr_render_blur_step
++layout (constant_id = 0) const int BLUR_STEP = 0;
++#define BLUR_STEP_DOWN 0
++
++vec4 tap(vec2 pos) {
++	return textureLod(tex, pos, 0);
++}
++
++void main() {
++	vec2 o = data.offset;
++	if (BLUR_STEP == BLUR_STEP_DOWN) {
++		vec4 sum = tap(uv) * 4.0;
++		sum += tap(uv - o);
++		sum += tap(uv + o);
++		sum += tap(uv + vec2(o.x, -o.y));
++		sum += tap(uv + vec2(-o.x, o.y));
++		out_color = sum / 8.0;
++	} else {
++		vec4 sum = tap(uv + vec2(-2.0 * o.x, 0.0));
++		sum += tap(uv + vec2(-o.x, o.y)) * 2.0;
++		sum += tap(uv + vec2(0.0, 2.0 * o.y));
++		sum += tap(uv + vec2(o.x, o.y)) * 2.0;
++		sum += tap(uv + vec2(2.0 * o.x, 0.0));
++		sum += tap(uv + vec2(o.x, -o.y)) * 2.0;
++		sum += tap(uv + vec2(0.0, -2.0 * o.y));
++		sum += tap(uv + vec2(-o.x, -o.y)) * 2.0;
++		out_color = sum / 12.0;
++	}
++}
+diff --git a/render/vulkan/shaders/meson.build b/render/vulkan/shaders/meson.build
+index 50f4a1f..36b230e 100644
+--- a/render/vulkan/shaders/meson.build
++++ b/render/vulkan/shaders/meson.build
+@@ -3,6 +3,7 @@ vulkan_shaders_src = [
+ 	'texture.frag',
+ 	'quad.frag',
+ 	'output.frag',
++	'blur.frag',
+ ]
+ 
+ vulkan_shaders = []
+-- 
+2.56.1
+

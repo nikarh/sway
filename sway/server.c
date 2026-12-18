@@ -16,6 +16,7 @@
 #include <wlr/types/wlr_content_type_v1.h>
 #include <wlr/types/wlr_cursor_shape_v1.h>
 #include <wlr/types/wlr_data_control_v1.h>
+#include <wlr/types/wlr_ext_background_effect_v1.h>
 #include <wlr/types/wlr_ext_data_control_v1.h>
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_export_dmabuf_v1.h>
@@ -434,6 +435,18 @@ bool server_init(struct sway_server *server) {
 		sway_log(SWAY_ERROR, "Failed to create presentation");
 		return false;
 	}
+	// Blur needs a renderer that can do it: under pixman, no client is told
+	// it would get one, so they stay opaque
+	uint32_t background_effects = 0;
+	if (server->renderer->features.blur) {
+		background_effects |= EXT_BACKGROUND_EFFECT_MANAGER_V1_CAPABILITY_BLUR;
+	}
+	if (!wlr_ext_background_effect_manager_v1_create(server->wl_display, 1,
+			background_effects)) {
+		sway_log(SWAY_ERROR, "Failed to create the background effect manager");
+		return false;
+	}
+
 	if (!wlr_alpha_modifier_v1_create(server->wl_display)) {
 		sway_log(SWAY_ERROR, "Failed to create alpha modifier");
 		return false;

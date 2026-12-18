@@ -1259,6 +1259,7 @@ static void view_save_buffer_iterator(struct wlr_scene_buffer *buffer,
 		buffer->dst_width, buffer->dst_height);
 	wlr_scene_buffer_set_opaque_region(sbuf, &buffer->opaque_region);
 	wlr_scene_buffer_set_opacity(sbuf, buffer->opacity);
+	wlr_scene_buffer_set_blur_region(sbuf, &buffer->blur_region);
 	wlr_scene_buffer_set_filter_mode(sbuf, buffer->filter_mode);
 	wlr_scene_buffer_set_transfer_function(sbuf, buffer->transfer_function);
 	wlr_scene_buffer_set_primaries(sbuf, buffer->primaries);

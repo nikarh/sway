@@ -96,6 +96,9 @@ static struct sway_xdg_popup *popup_create(struct wlr_xdg_popup *wlr_popup,
 		return NULL;
 	}
 
+	// Popups aren't in the view's tree: they follow its blur rule here
+	wlr_scene_node_set_blur_allowed(&popup->scene_tree->node, !view->blur_disabled);
+
 	popup->xdg_surface_tree = wlr_scene_xdg_surface_create(
 		popup->scene_tree, xdg_surface);
 	if (!popup->xdg_surface_tree) {

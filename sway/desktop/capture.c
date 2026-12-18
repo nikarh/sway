@@ -31,9 +31,38 @@ void layer_update_hidden(struct sway_layer_surface *layer) {
 	layer->desc.hidden = permissions_hide_layer(layer->layer_surface->namespace);
 }
 
-// Adds what is visible of the hidden windows, in layout coordinates
+// A blur shows what is behind it, up to reach beyond its region: if a hidden
+// window is that close, the blur is hidden as well
+static void add_hidden_blur(struct wlr_scene_node *node, int reach,
+		pixman_region32_t *region) {
+	struct wlr_scene_buffer *buffer = wlr_scene_buffer_from_node(node);
+	if (reach == 0 || pixman_region32_empty(&buffer->blur_region)) {
+		return;
+	}
+	int lx, ly;
+	wlr_scene_node_coords(node, &lx, &ly);
+	pixman_region32_t blur;
+	pixman_region32_init(&blur);
+	pixman_region32_copy(&blur, &buffer->blur_region);
+	pixman_region32_translate(&blur, lx, ly);
+	pixman_region32_intersect(&blur, &blur, &node->WLR_PRIVATE.visible);
+
+	const pixman_box32_t *ext = pixman_region32_extents(&blur);
+	pixman_region32_t near;
+	pixman_region32_init(&near);
+	pixman_region32_intersect_rect(&near, region, ext->x1 - reach, ext->y1 - reach,
+		ext->x2 - ext->x1 + 2 * reach, ext->y2 - ext->y1 + 2 * reach);
+	if (!pixman_region32_empty(&blur) && !pixman_region32_empty(&near)) {
+		pixman_region32_union(region, region, &blur);
+	}
+	pixman_region32_fini(&near);
+	pixman_region32_fini(&blur);
+}
+
+// Adds what is visible of the hidden windows, in layout coordinates. Goes from
+// the bottom up: when it gets to a blur, region has all that is behind it.
 static void add_hidden_region(struct wlr_scene_node *node, bool hidden,
-		const struct wlr_scene_node *ignore, pixman_region32_t *region) {
+		const struct wlr_scene_node *ignore, int reach, pixman_region32_t *region) {
 	if (!node->enabled || node == ignore) {
 		return;
 	}
@@ -61,13 +90,15 @@ static void add_hidden_region(struct wlr_scene_node *node, bool hidden,
 		struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
 		struct wlr_scene_node *child;
 		wl_list_for_each(child, &tree->children, link) {
-			add_hidden_region(child, hidden, ignore, region);
+			add_hidden_region(child, hidden, ignore, reach, region);
 		}
 		return;
 	}
 
 	if (hidden) {
 		pixman_region32_union(region, region, &node->WLR_PRIVATE.visible);
+	} else if (node->type == WLR_SCENE_NODE_BUFFER) {
+		add_hidden_blur(node, reach, region);
 	}
 }
 
@@ -127,7 +158,8 @@ static struct wlr_buffer *filter_capture(struct wlr_output *wlr_output,
 	struct wlr_buffer *result = NULL;
 	pixman_region32_t hidden;
 	pixman_region32_init(&hidden);
-	add_hidden_region(&root->root_scene->tree.node, false, NULL, &hidden);
+	add_hidden_region(&root->root_scene->tree.node, false, NULL,
+		wlr_scene_get_blur_reach(root->root_scene, wlr_output->scale), &hidden);
 
 	int width, height;
 	wlr_output_transformed_resolution(wlr_output, &width, &height);

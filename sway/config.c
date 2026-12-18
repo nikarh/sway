@@ -128,6 +128,14 @@ void free_config(struct sway_config *config) {
 		list_free(config->bars);
 	}
 	list_free(config->cmd_queue);
+	if (config->blur_layer_rules) {
+		for (int i = 0; i < config->blur_layer_rules->length; i++) {
+			struct blur_layer_rule *rule = config->blur_layer_rules->items[i];
+			free(rule->namespace);
+			free(rule);
+		}
+		list_free(config->blur_layer_rules);
+	}
 	if (config->workspace_configs) {
 		for (int i = 0; i < config->workspace_configs->length; i++) {
 			free_workspace_config(config->workspace_configs->items[i]);
@@ -222,6 +230,9 @@ static void config_defaults(struct sway_config *config) {
 	if (!(config->bars = create_list())) goto cleanup;
 	if (!(config->workspace_configs = create_list())) goto cleanup;
 	if (!(config->criteria = create_list())) goto cleanup;
+	if (!(config->blur_layer_rules = create_list())) goto cleanup;
+	config->blur_passes = 3;
+	config->blur_offset = 3.0f;
 	if (!(config->no_focus = create_list())) goto cleanup;
 	if (!(config->seat_configs = create_list())) goto cleanup;
 	if (!(config->output_configs = create_list())) goto cleanup;
@@ -540,6 +551,7 @@ bool load_main_config(const char *file, bool is_active, bool validating) {
 		sway_switch_retrigger_bindings_for_all();
 
 		spawn_swaybg();
+		apply_blur_config();
 
 		config->reloading = false;
 		if (is_active) {

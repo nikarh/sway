@@ -25,9 +25,11 @@ exec podman run --rm --network=host --device /dev/dri/renderD128 --security-opt 
 			screencopy $wlr/wlr-screencopy-unstable-v1.xml
 			export $wlr/wlr-export-dmabuf-unstable-v1.xml
 			layershell $wlr/wlr-layer-shell-unstable-v1.xml
+			background-effect $protocols/staging/ext-background-effect/ext-background-effect-v1.xml
 		EOF
 		cc -o /usr/local/bin/window window.c xdg-shell-protocol.c -lwayland-client
 		cc -o /usr/local/bin/layer layer.c xdg-shell-protocol.c layershell-protocol.c -lwayland-client
+		cc -o /usr/local/bin/blur blur.c xdg-shell-protocol.c layershell-protocol.c background-effect-protocol.c -lwayland-client
 		cc -I/usr/include/libdrm -o /usr/local/bin/capture capture.c dmabuf-protocol.c copycapture-protocol.c \
 			capsource-protocol.c toplist-protocol.c screencopy-protocol.c export-protocol.c xdg-shell-protocol.c -lwayland-client -lgbm
 		exec python3 test.py "$@"

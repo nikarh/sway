@@ -592,6 +592,31 @@ runtime.
 
 ```
 
+*blur* passes <0-8>
+	Programs can ask for the background behind a part of their windows or
+	layer surfaces to be blurred, with the protocol ext-background-effect-v1.
+	The blur is a dual Kawase blur: the image is halved _passes_ times and
+	enlarged again. More passes blur more widely. 0 turns blur off. The default
+	is 3. Blur needs the GLES2 or the Vulkan renderer: with pixman, programs are
+	told that there is none.
+
+*blur* offset <pixels>
+	The distance of the samples in each pass, from 0 to 20. Larger blurs more,
+	with less work than another pass, but too large shows patterns. The default
+	is 3.
+
+*blur* layer <namespace> enable|disable
+	Allows or forbids blur behind the layer surfaces of a namespace, and their
+	popups. Allowed by default. The last rule for a namespace counts.
+
+*blur* enable|disable
+	Allows or forbids blur behind a window and its popups. Allowed by default.
+	Use it with criteria or *for_window*:
+
+```
+		for_window [app_id="foot"] blur disable
+```
+
 *client.background* <color>
 	This command is ignored and is only present for i3 compatibility.
 

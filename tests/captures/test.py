@@ -13,6 +13,7 @@ MSG = BUILD + "/swaymsg/swaymsg"
 CAP = "/usr/local/bin/capture"
 WIN = "/usr/local/bin/window"
 LAYER = "/usr/local/bin/layer"
+BLUR = "/usr/local/bin/blur"
 ETC = "/etc/sway/permissions"
 RED, MAG, GRN = (255, 0, 0), (255, 0, 255), (0, 255, 0)
 ok = bad = 0
@@ -52,8 +53,17 @@ def rules(text, mode=0o644, owner=0):
     os.chown(ETC, owner, owner)
 
 
+def x11_sockets():
+    """Xwayland's sockets, once they are there: sway may need longer for them than for its own"""
+    for _ in range(30):
+        if os.path.isdir("/tmp/.X11-unix") and os.listdir("/tmp/.X11-unix"):
+            return os.listdir("/tmp/.X11-unix")
+        time.sleep(0.1)
+    return []
+
+
 class Sway:
-    def __init__(s, cfg="", env={}):
+    def __init__(s, cfg="", env={}, debug=False):
         shutil.rmtree("/tmp/.X11-unix", ignore_errors=True)
         shutil.rmtree(RT, ignore_errors=True)
         os.makedirs(RT)
@@ -68,7 +78,7 @@ class Sway:
         s.log = open("/tmp/sway.log", "w")
         s.p = sp.Popen(
             **user(
-                [SWAY, "-V", "-c", "/tmp/cfg"],
+                [SWAY, "-d" if debug else "-V", "-c", "/tmp/cfg"],
                 {
                     "WLR_BACKENDS": "headless",
                     "WLR_LIBINPUT_NO_DEVICES": "1",
@@ -91,7 +101,7 @@ class Sway:
         s.env = {
             "WAYLAND_DISPLAY": l[0],
             "SWAYSOCK": RT + "/" + i[0],
-            "DISPLAY": ":" + max(os.listdir("/tmp/.X11-unix"), default="X0")[1:],
+            "DISPLAY": ":" + max(x11_sockets(), default="X0")[1:],
         }
         time.sleep(0.5)
         s.kids = []
@@ -126,6 +136,14 @@ class Sway:
         b = open(f, "rb").read()
         hd, b = b.split(b"\n", 1)
         return collections.Counter(zip(b[0::3], b[1::3], b[2::3])), hd
+
+    def image(s, how="ext"):
+        """The capture as (width, height, rgb bytes), or None"""
+        c, hd = s.cap(how)
+        if c is None:
+            return None
+        _, w, h, _ = hd.split()
+        return int(w), int(h), open("/tmp/out.ppm", "rb").read().split(b"\n", 1)[1]
 
     def stop(s):
         for k in s.kids:
@@ -400,6 +418,101 @@ if part("cheats"):
     except FileNotFoundError:
         check("the user cannot write the file", False)
     check("sway exits cleanly", s.stop() == 0)
+if part("blur"):
+    # Stripes 4 px wide behind a transparent layer surface at 100,100 of 400x250 that asks for
+    # blur inset 30 px from its edges. Blurred, the stripes are gray.
+    def px(img, x, y):
+        w, h, b = img
+        return tuple(b[(y * w + x) * 3 : (y * w + x) * 3 + 3])
+
+    def area(img, x1, y1, x2, y2):
+        return [px(img, x, y) for y in range(y1, y2) for x in range(x1, x2)]
+
+    def gray(p):
+        return all(abs(c - 128) <= 24 for c in p)
+
+    def stripes(ps):
+        return all(p in ((0, 0, 0), (255, 255, 255)) for p in ps)
+
+    def blurs(s):
+        return open("/tmp/sway.log").read().count("Blurring ")
+
+    inside = {}
+    rules(None)
+    for r in ("gles2", "vulkan"):
+        s = Sway("for_window [app_id=gl] floating enable, border none, move position 700 450\n",
+                 {"WLR_RENDERER": r}, debug=True)
+        if "Failed to create renderer" in open("/tmp/sway.log").read():
+            check(f"{r}: renderer", False, "no renderer")
+            s.stop()
+            continue
+        caps = sp.run(**user([BLUR, "caps"], s.env, capture_output=True, text=True)).stdout.strip()
+        check(f"{r}: blur is offered", caps == "caps 1", caps)
+        s.run(BLUR, "pattern")
+        s.run(BLUR, "glass", "glass", "100", "100", "400", "250", "30")
+        time.sleep(0.5)
+        img = s.image()
+        inner = area(img, 140, 140, 460, 310)
+        inside[r] = inner
+        check(f"{r}: behind the region, blurred", all(gray(p) for p in inner), set(inner) - {(128,) * 3})
+        check(f"{r}: the rest of the surface, sharp", stripes(area(img, 102, 102, 128, 348)))
+        check(f"{r}: outside of the surface, sharp", stripes(area(img, 600, 100, 700, 300)))
+
+        n0 = blurs(s)
+        time.sleep(1.5)
+        check(f"{r}: a still screen redoes no blur", n0 > 0 and blurs(s) == n0, (n0, blurs(s)))
+
+        s.run(WIN, "red", "ff0000")
+        s.msg("[app_id=red] resize set 100 100, move position 150 150")
+        time.sleep(0.3)
+        img = s.image()
+        r_, g_, b_ = px(img, 200, 200)
+        check(f"{r}: a window behind it is blurred in", blurs(s) > n0 and r_ > g_ + 40, (px(img, 200, 200), blurs(s), n0))
+
+        s.run(BLUR, "window", "gl", "200", "100", "0")
+        time.sleep(0.3)
+        img = s.image()
+        check(f"{r}: a window that asks for blur gets it", all(gray(p) for p in area(img, 720, 470, 880, 530)), px(img, 800, 500))
+        s.msg("[app_id=gl] blur disable")
+        img = s.image()
+        check(f"{r}: blur disable, for a window", stripes(area(img, 720, 470, 880, 530)))
+
+        s.msg("blur layer glass disable")
+        img = s.image()
+        check(f"{r}: blur layer, for a namespace", stripes(area(img, 300, 260, 460, 310)))
+        s.msg("blur layer glass enable")
+        s.msg("blur passes 0")
+        img = s.image()
+        check(f"{r}: blur passes 0 turns it off", stripes(area(img, 300, 260, 460, 310)))
+        s.msg("blur passes 3")
+        img = s.image()
+        on = area(img, 300, 260, 460, 310)
+        check(f"{r}: and back on", all(gray(p) for p in on), set(on) - {(128,) * 3})
+
+        # A hidden window: a blur that reaches it would show its colors in captures
+        rules(HIDE)
+        s.msg("reload")
+        time.sleep(0.5)
+        s.run(WIN, "org.keepassxc.KeePassXC", "ff0000")
+        s.msg('[app_id="org.keepassxc.KeePassXC"] resize set 100 100, move position 900 150')
+        img = s.image()
+        check(f"{r}: a hidden window far from a blur changes nothing", gray(px(img, 300, 200)), px(img, 300, 200))
+        s.msg('[app_id="org.keepassxc.KeePassXC"] move position 30 360')
+        img = s.image()
+        check(f"{r}: a blur that reaches a hidden window is black in captures",
+              px(img, 300, 200) == (0, 0, 0) and px(img, 200, 300) == (0, 0, 0), (px(img, 300, 200), px(img, 200, 300)))
+        rules(None)
+        s.stop()
+
+    if len(inside) == 2:
+        d = max(max(abs(a - b) for a, b in zip(p, q)) for p, q in zip(inside["gles2"], inside["vulkan"]))
+        check("gles2 and vulkan blur the same", d <= 2, d)
+
+    s = Sway("", {"WLR_RENDERER": "pixman"})
+    caps = sp.run(**user([BLUR, "caps"], s.env, capture_output=True, text=True)).stdout.strip()
+    check("pixman: no blur offered", caps == "caps 0", caps)
+    s.stop()
+
 if part("file"):
 
     def start(text, **k):

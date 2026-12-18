@@ -10,6 +10,7 @@
 #include <wlr/types/wlr_xdg_shell.h>
 #include "log.h"
 #include "sway/scene_descriptor.h"
+#include "sway/config.h"
 #include "sway/desktop/transaction.h"
 #include "sway/input/cursor.h"
 #include "sway/input/input-manager.h"
@@ -482,6 +483,9 @@ void handle_layer_shell_surface(struct wl_listener *listener, void *data) {
 	surface->output = output;
 	wl_list_insert(&output->layer_surfaces, &surface->link);
 	layer_update_hidden(surface);
+	bool blur_allowed = config_layer_blur_allowed(layer_surface->namespace);
+	wlr_scene_node_set_blur_allowed(&scene_surface->tree->node, blur_allowed);
+	wlr_scene_node_set_blur_allowed(&surface->popups->node, blur_allowed);
 
 	// now that the surface's output is known, we can advertise its scale
 	wlr_fractional_scale_v1_notify_scale(surface->layer_surface->surface,

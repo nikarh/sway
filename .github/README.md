@@ -13,6 +13,7 @@ It's based on the latest sway **release**, now 1.12, not on upstream's `master`.
 | [Permissions in a file of root](#permissions-in-a-file-of-root) | no program can change its own rights |
 | [Only one lock screen](#only-one-lock-screen) | no other program can lock the session and ask for the password |
 | [A lock screen that fades](#a-lock-screen-that-fades) | from the live desktop and back, without a screenshot |
+| [Blur behind glass](#blur-behind-glass) | translucent panels and notifications blur what is behind them |
 | [No flicker at the start](#no-flicker-at-the-start) | boot splash, login screen and desktop fade into each other |
 | [`env_file`](#env_file) | variables for programs, without a script at the login |
 | [Small things](#small-things) | pointer, fonts, fixes from upstream |
@@ -135,6 +136,31 @@ It locks no later than before: from the request on, no other program gets any in
 - It's covered when the lock screen crashes.
 - Only then does sway report the session as locked, which is what programs wait for before sleep.
 
+## Blur behind glass
+
+**Why:** my notifications and panels are translucent cards. Without blur, the text of the window behind them shows
+through and mixes with theirs, so they had to be nearly opaque.
+
+![The same notification without and with blur](https://raw.githubusercontent.com/nikarh/sway/media/blur.png)
+
+A program asks for blur behind a part of its window or layer surface with `ext-background-effect-v1`, a standard
+protocol. It gives the shape, such as a card with rounded corners, and sway blurs what is behind exactly that. Quickshell
+does it with `BackgroundEffect.blurRegion`. Programs that don't ask get no blur.
+
+```
+blur passes 3                  # how widely: 1 to 8, 0 turns it off. The default
+blur offset 3                  # the distance of the samples in each pass. The default
+blur layer bar-panels disable  # none behind the layer surfaces of this namespace
+for_window [app_id="foot"] blur disable
+```
+
+It's a dual Kawase blur, my own, in both renderers of wlroots, GLES2 and Vulkan, with the same shader: they look the
+same. Under Vulkan it blurs in half floats, which keeps HDR content. With the pixman renderer, sway tells programs that
+it can't blur, so they stay opaque.
+
+A blur is only redone when something changed behind it, so a still screen costs nothing. A blur close enough to a window
+hidden from captures would show its colors there: in screenshots, such a blur is black too.
+
 ## No flicker at the start
 
 **Why:** sway's first frame is always black, because the wallpaper comes from `swaybg`, which can only connect once sway
@@ -201,12 +227,14 @@ tests/captures/run.sh            # are hidden windows and layer surfaces still h
 ```
 
 wlroots is built in, as a subproject: a release, 0.20.3 now, with the patches in `subprojects/packagefiles`. So the
-system doesn't need it, and an update of the system's wlroots changes nothing here. Two of the patches are mine, the
+system doesn't need it, and an update of the system's wlroots changes nothing here. Four of the patches are mine, the
 others are fixes from its `master`:
 
 | | |
 |---|---|
 | `wlroots-11-capture-…` | one place to filter what captures get |
+| `wlroots-12-ext-background-effect-…` | the protocol for blur, from wlroots' `master` |
+| `wlroots-13-render-…`, `wlroots-14-scene-…` | the blur itself |
 | `wlroots-keep-max-bpc` | no modeset after the boot splash |
 
 To build it, follow [upstream's instructions](../README.md#compiling-from-source), after

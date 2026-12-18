@@ -1,0 +1,859 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nikolay Arhipov <n@arhipov.net>
+Date: Sat, 19 Dec 2026 00:56:46 +0200
+Subject: [PATCH] scene: blur behind buffers
+
+A scene buffer can have a blur region: what is behind it is captured into a
+buffer of its own, blurred, and drawn under the buffer, clipped to the region.
+Scene surfaces take the region from ext-background-effect-v1.
+
+A blur is redone only when something changed in the area it captures, so a
+still screen costs nothing. The capture uses the color handling of the output:
+with Vulkan, in half floats, which keeps HDR content. Compositors set the
+strength with wlr_scene_set_blur() and forbid blur for a subtree with
+wlr_scene_node_set_blur_allowed().
+---
+ include/types/wlr_scene.h     |  45 +++++
+ include/wlr/types/wlr_scene.h |  38 ++++
+ types/meson.build             |   1 +
+ types/scene/blur.c            | 200 ++++++++++++++++++++
+ types/scene/surface.c         |  16 ++
+ types/scene/wlr_scene.c       | 340 +++++++++++++++++++++++++++++++++-
+ 6 files changed, 639 insertions(+), 1 deletion(-)
+ create mode 100644 types/scene/blur.c
+
+diff --git a/include/types/wlr_scene.h b/include/types/wlr_scene.h
+index c4b40cd..2424895 100644
+--- a/include/types/wlr_scene.h
++++ b/include/types/wlr_scene.h
+@@ -9,4 +9,49 @@ void scene_node_get_size(struct wlr_scene_node *node, int *width, int *height);
+ 
+ void scene_surface_set_clip(struct wlr_scene_surface *surface, struct wlr_box *clip);
+ 
++struct wlr_allocator;
++
++#define SCENE_BLUR_MAX_PASSES 8
++
++struct scene_blur_level {
++	struct wlr_buffer *buffer;
++	struct wlr_texture *texture;
++	int width, height;
++};
++
++// What is behind one buffer on one output, blurred
++struct scene_blur_cache {
++	struct wl_list link; // wlr_scene_output.blur_caches
++	struct wlr_scene_buffer *buffer;
++
++	// Captured area, in output buffer coordinates
++	struct wlr_box box;
++	// Blurred area, in output buffer coordinates
++	pixman_region32_t region;
++	int passes;
++	float offset;
++
++	bool valid; // levels[0] holds the blur of box
++	bool dirty; // to be redone in this frame
++	bool used; // in this frame
++
++	// levels[0] has the size of box, every next one half of the previous one
++	struct scene_blur_level levels[SCENE_BLUR_MAX_PASSES + 1];
++	int levels_len;
++	// What the levels come from
++	struct wlr_renderer *renderer;
++	struct wlr_allocator *allocator;
++	struct wl_listener renderer_destroy;
++};
++
++int scene_blur_margin(int passes, float offset);
++struct scene_blur_cache *scene_blur_cache_get(struct wlr_scene_output *scene_output,
++	struct wlr_scene_buffer *scene_buffer);
++void scene_blur_cache_destroy(struct scene_blur_cache *cache);
++bool scene_blur_cache_ensure_levels(struct scene_blur_cache *cache,
++	struct wlr_renderer *renderer, struct wlr_allocator *allocator,
++	int width, int height, int passes);
++bool scene_blur_cache_run_passes(struct scene_blur_cache *cache,
++	struct wlr_renderer *renderer, struct wlr_color_transform *raw, float offset);
++
+ #endif
+diff --git a/include/wlr/types/wlr_scene.h b/include/wlr/types/wlr_scene.h
+index 6c627b1..4bd55ff 100644
+--- a/include/wlr/types/wlr_scene.h
++++ b/include/wlr/types/wlr_scene.h
+@@ -78,6 +78,7 @@ struct wlr_scene_node {
+ 
+ 	struct {
+ 		pixman_region32_t visible;
++		bool blur_disabled;
+ 	} WLR_PRIVATE;
+ };
+ 
+@@ -117,6 +118,13 @@ struct wlr_scene {
+ 		bool direct_scanout;
+ 		bool calculate_visibility;
+ 		bool highlight_transparent_region;
++
++		struct {
++			int passes;
++			float offset;
++			// Lets blur passes write their values as they are
++			struct wlr_color_transform *raw_transform;
++		} blur;
+ 	} WLR_PRIVATE;
+ };
+ 
+@@ -197,6 +205,8 @@ struct wlr_scene_buffer {
+ 	enum wlr_color_named_primaries primaries;
+ 	enum wlr_color_encoding color_encoding;
+ 	enum wlr_color_range color_range;
++	// What is behind this region is blurred, in node-local coordinates
++	pixman_region32_t blur_region;
+ 
+ 	struct {
+ 		uint64_t active_outputs;
+@@ -265,6 +275,7 @@ struct wlr_scene_output {
+ 		struct wl_list damage_highlight_regions;
+ 
+ 		struct wl_array render_list;
++		struct wl_list blur_caches; // scene_blur_cache.link
+ 
+ 		struct wlr_drm_syncobj_timeline *in_timeline;
+ 		uint64_t in_point;
+@@ -572,6 +583,33 @@ void wlr_scene_buffer_set_color_encoding(struct wlr_scene_buffer *scene_buffer,
+ void wlr_scene_buffer_set_color_range(struct wlr_scene_buffer *scene_buffer,
+ 	enum wlr_color_range range);
+ 
++/**
++ * Blur what is behind the given region of the buffer, in node-local
++ * coordinates. An empty region or NULL means no blur.
++ */
++void wlr_scene_buffer_set_blur_region(struct wlr_scene_buffer *scene_buffer,
++	const pixman_region32_t *region);
++
++/**
++ * Allow or forbid blur behind the buffers of a node and its children
++ * (allowed by default).
++ */
++void wlr_scene_node_set_blur_allowed(struct wlr_scene_node *node, bool allowed);
++
++/**
++ * Strength of the dual Kawase blur behind buffers: the number of times the
++ * image is halved and the distance of the samples, in pixels of each step.
++ * Zero passes turn blur off. Only renderers with features.blur can blur.
++ */
++void wlr_scene_set_blur(struct wlr_scene *scene, int passes, float offset);
++
++/**
++ * How far a blur reaches beyond its region, in layout coordinates, on an
++ * output of this scale: what is that close shows in the blur. Zero when blur
++ * is off.
++ */
++int wlr_scene_get_blur_reach(struct wlr_scene *scene, float scale);
++
+ /**
+  * Calls the buffer's frame_done signal.
+  */
+diff --git a/types/meson.build b/types/meson.build
+index 3ee2d6c..109161b 100644
+--- a/types/meson.build
++++ b/types/meson.build
+@@ -15,6 +15,7 @@ wlr_files += files(
+ 	'scene/drag_icon.c',
+ 	'scene/subsurface_tree.c',
+ 	'scene/surface.c',
++	'scene/blur.c',
+ 	'scene/wlr_scene.c',
+ 	'scene/output_layout.c',
+ 	'scene/xdg_shell.c',
+diff --git a/types/scene/blur.c b/types/scene/blur.c
+new file mode 100644
+index 0000000..ec05723
+--- /dev/null
++++ b/types/scene/blur.c
+@@ -0,0 +1,200 @@
++#include <assert.h>
++#include <drm_fourcc.h>
++#include <math.h>
++#include <stdlib.h>
++#include <wlr/render/allocator.h>
++#include <wlr/render/wlr_renderer.h>
++#include <wlr/types/wlr_buffer.h>
++#include <wlr/types/wlr_output.h>
++#include <wlr/util/log.h>
++#include "render/drm_format_set.h"
++#include "render/wlr_renderer.h"
++#include "types/wlr_scene.h"
++
++/*
++ * Dual Kawase blur (Marius Bjørge, "Bandwidth-efficient rendering", 2015):
++ * the captured image is halved `passes` times with a 5-tap filter, then
++ * doubled back with an 8-tap one. Each step reads bilinearly between texels,
++ * so a few taps cover a wide area. This part is the same for every renderer:
++ * only wlr_render_pass_add_blur_sample() differs.
++ */
++
++int scene_blur_margin(int passes, float offset) {
++	// How far the last up-sample reaches back into the captured image:
++	// every level doubles the distance of the taps.
++	return (int)ceil((1.5f * offset + 1.0f) * (float)(1 << passes));
++}
++
++struct scene_blur_cache *scene_blur_cache_get(struct wlr_scene_output *scene_output,
++		struct wlr_scene_buffer *scene_buffer) {
++	struct scene_blur_cache *cache;
++	wl_list_for_each(cache, &scene_output->blur_caches, link) {
++		if (cache->buffer == scene_buffer) {
++			return cache;
++		}
++	}
++
++	cache = calloc(1, sizeof(*cache));
++	if (cache == NULL) {
++		return NULL;
++	}
++	cache->buffer = scene_buffer;
++	pixman_region32_init(&cache->region);
++	wl_list_init(&cache->renderer_destroy.link);
++	wl_list_insert(&scene_output->blur_caches, &cache->link);
++	return cache;
++}
++
++static void blur_level_finish(struct scene_blur_level *level) {
++	wlr_texture_destroy(level->texture);
++	wlr_buffer_drop(level->buffer);
++	*level = (struct scene_blur_level){0};
++}
++
++static void blur_cache_drop_levels(struct scene_blur_cache *cache) {
++	for (int i = 0; i < cache->levels_len; i++) {
++		blur_level_finish(&cache->levels[i]);
++	}
++	cache->levels_len = 0;
++	cache->valid = false;
++	cache->renderer = NULL;
++	cache->allocator = NULL;
++	wl_list_remove(&cache->renderer_destroy.link);
++	wl_list_init(&cache->renderer_destroy.link);
++}
++
++// After a GPU reset, the compositor makes a new renderer: the textures go
++// with the old one
++static void blur_cache_handle_renderer_destroy(struct wl_listener *listener, void *data) {
++	struct scene_blur_cache *cache = wl_container_of(listener, cache, renderer_destroy);
++	blur_cache_drop_levels(cache);
++}
++
++void scene_blur_cache_destroy(struct scene_blur_cache *cache) {
++	blur_cache_drop_levels(cache);
++	pixman_region32_fini(&cache->region);
++	wl_list_remove(&cache->link);
++	free(cache);
++}
++
++static bool pick_format(struct wlr_renderer *renderer, uint32_t fourcc,
++		struct wlr_drm_format *out) {
++	const struct wlr_drm_format_set *render_formats =
++		wlr_renderer_get_render_formats(renderer);
++	const struct wlr_drm_format_set *texture_formats =
++		wlr_renderer_get_texture_formats(renderer, WLR_BUFFER_CAP_DMABUF);
++	if (render_formats == NULL || texture_formats == NULL) {
++		return false;
++	}
++	const struct wlr_drm_format *render = wlr_drm_format_set_get(render_formats, fourcc);
++	const struct wlr_drm_format *texture = wlr_drm_format_set_get(texture_formats, fourcc);
++	if (render == NULL || texture == NULL) {
++		return false;
++	}
++	*out = (struct wlr_drm_format){0};
++	return wlr_drm_format_intersect(out, render, texture);
++}
++
++static bool blur_level_init(struct scene_blur_level *level, struct wlr_renderer *renderer,
++		struct wlr_allocator *allocator, int width, int height) {
++	// Half floats keep the range of HDR content and don't band. The
++	// renderers without color management (GLES2) blend 8-bit values anyway.
++	static const uint32_t candidates[] = {
++		DRM_FORMAT_ABGR16161616F,
++		DRM_FORMAT_XRGB8888,
++		DRM_FORMAT_ARGB8888,
++	};
++	size_t first = renderer->features.output_color_transform ? 0 : 1;
++	for (size_t i = first; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
++		struct wlr_drm_format format;
++		if (!pick_format(renderer, candidates[i], &format)) {
++			continue;
++		}
++		struct wlr_buffer *buffer =
++			wlr_allocator_create_buffer(allocator, width, height, &format);
++		wlr_drm_format_finish(&format);
++		if (buffer == NULL) {
++			continue;
++		}
++		struct wlr_texture *texture = wlr_texture_from_buffer(renderer, buffer);
++		if (texture == NULL) {
++			wlr_buffer_drop(buffer);
++			continue;
++		}
++		*level = (struct scene_blur_level){
++			.buffer = buffer,
++			.texture = texture,
++			.width = width,
++			.height = height,
++		};
++		return true;
++	}
++	wlr_log(WLR_ERROR, "Can't allocate a %dx%d buffer to blur", width, height);
++	return false;
++}
++
++bool scene_blur_cache_ensure_levels(struct scene_blur_cache *cache,
++		struct wlr_renderer *renderer, struct wlr_allocator *allocator,
++		int width, int height, int passes) {
++	assert(passes > 0 && passes <= SCENE_BLUR_MAX_PASSES);
++	if (cache->levels_len == passes + 1 && cache->renderer == renderer &&
++			cache->allocator == allocator &&
++			cache->levels[0].width == width && cache->levels[0].height == height) {
++		return true;
++	}
++
++	blur_cache_drop_levels(cache);
++	cache->renderer = renderer;
++	cache->allocator = allocator;
++	cache->renderer_destroy.notify = blur_cache_handle_renderer_destroy;
++	wl_signal_add(&renderer->events.destroy, &cache->renderer_destroy);
++	for (int i = 0; i <= passes; i++) {
++		if (!blur_level_init(&cache->levels[i], renderer, allocator, width, height)) {
++			blur_cache_drop_levels(cache);
++			return false;
++		}
++		cache->levels_len++;
++		width = width > 1 ? (width + 1) / 2 : 1;
++		height = height > 1 ? (height + 1) / 2 : 1;
++	}
++	return true;
++}
++
++static bool blur_step(struct wlr_renderer *renderer, struct wlr_color_transform *raw,
++		const struct scene_blur_level *src, const struct scene_blur_level *dst,
++		enum wlr_render_blur_step step, float offset) {
++	struct wlr_render_pass *pass = wlr_renderer_begin_buffer_pass(renderer, dst->buffer,
++		&(struct wlr_buffer_pass_options){
++			.color_transform = raw,
++		});
++	if (pass == NULL) {
++		return false;
++	}
++	wlr_render_pass_add_blur_sample(pass, &(struct wlr_render_blur_options){
++		.texture = src->texture,
++		.dst_box = { .width = dst->width, .height = dst->height },
++		.step = step,
++		// Half a texel of the source, times the offset
++		.offset_x = offset * 0.5f / (float)src->width,
++		.offset_y = offset * 0.5f / (float)src->height,
++	});
++	return wlr_render_pass_submit(pass);
++}
++
++bool scene_blur_cache_run_passes(struct scene_blur_cache *cache,
++		struct wlr_renderer *renderer, struct wlr_color_transform *raw, float offset) {
++	int passes = cache->levels_len - 1;
++	for (int i = 1; i <= passes; i++) {
++		if (!blur_step(renderer, raw, &cache->levels[i - 1], &cache->levels[i],
++				WLR_RENDER_BLUR_DOWN, offset)) {
++			return false;
++		}
++	}
++	for (int i = passes - 1; i >= 0; i--) {
++		if (!blur_step(renderer, raw, &cache->levels[i + 1], &cache->levels[i],
++				WLR_RENDER_BLUR_UP, offset)) {
++			return false;
++		}
++	}
++	return true;
++}
+diff --git a/types/scene/surface.c b/types/scene/surface.c
+index e76618a..8bd2c6e 100644
+--- a/types/scene/surface.c
++++ b/types/scene/surface.c
+@@ -4,6 +4,7 @@
+ #include <wlr/types/wlr_color_management_v1.h>
+ #include <wlr/types/wlr_color_representation_v1.h>
+ #include <wlr/types/wlr_compositor.h>
++#include <wlr/types/wlr_ext_background_effect_v1.h>
+ #include <wlr/types/wlr_scene.h>
+ #include <wlr/types/wlr_fractional_scale_v1.h>
+ #include <wlr/types/wlr_linux_drm_syncobj_v1.h>
+@@ -309,6 +310,21 @@ static void surface_reconfigure(struct wlr_scene_surface *scene_surface) {
+ 		}
+ 	}
+ 
++	pixman_region32_t blur;
++	pixman_region32_init(&blur);
++	const struct wlr_ext_background_effect_surface_v1_state *effect_state =
++		wlr_ext_background_effect_v1_get_surface_state(surface);
++	if (effect_state != NULL) {
++		pixman_region32_copy(&blur, &effect_state->blur_region);
++		if (!wlr_box_empty(&scene_surface->clip)) {
++			pixman_region32_translate(&blur,
++				-scene_surface->clip.x, -scene_surface->clip.y);
++		}
++		pixman_region32_intersect_rect(&blur, &blur, 0, 0, width, height);
++	}
++	wlr_scene_buffer_set_blur_region(scene_buffer, &blur);
++	pixman_region32_fini(&blur);
++
+ 	wlr_scene_buffer_set_opaque_region(scene_buffer, &opaque);
+ 	wlr_scene_buffer_set_source_box(scene_buffer, &src_box);
+ 	wlr_scene_buffer_set_dest_size(scene_buffer, width, height);
+diff --git a/types/scene/wlr_scene.c b/types/scene/wlr_scene.c
+index 1242c77..8429c66 100644
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -2,6 +2,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <wlr/backend.h>
++#include <wlr/render/allocator.h>
+ #include <wlr/render/swapchain.h>
+ #include <wlr/render/drm_syncobj.h>
+ #include <wlr/render/wlr_renderer.h>
+@@ -127,6 +128,17 @@ void wlr_scene_node_destroy(struct wlr_scene_node *node) {
+ 		scene_buffer_set_buffer(scene_buffer, NULL);
+ 		scene_buffer_set_texture(scene_buffer, NULL);
+ 		pixman_region32_fini(&scene_buffer->opaque_region);
++		pixman_region32_fini(&scene_buffer->blur_region);
++
++		struct wlr_scene_output *blur_output;
++		wl_list_for_each(blur_output, &scene->outputs, link) {
++			struct scene_blur_cache *cache, *cache_tmp;
++			wl_list_for_each_safe(cache, cache_tmp, &blur_output->blur_caches, link) {
++				if (cache->buffer == scene_buffer) {
++					scene_blur_cache_destroy(cache);
++				}
++			}
++		}
+ 		wlr_drm_syncobj_timeline_unref(scene_buffer->wait_timeline);
+ 
+ 		assert(wl_list_empty(&scene_buffer->events.output_leave.listener_list));
+@@ -147,6 +159,7 @@ void wlr_scene_node_destroy(struct wlr_scene_node *node) {
+ 			wl_list_remove(&scene->linux_dmabuf_v1_destroy.link);
+ 			wl_list_remove(&scene->gamma_control_manager_v1_destroy.link);
+ 			wl_list_remove(&scene->gamma_control_manager_v1_set_gamma.link);
++			wlr_color_transform_unref(scene->blur.raw_transform);
+ 		} else {
+ 			assert(node->parent);
+ 		}
+@@ -332,6 +345,10 @@ struct render_data {
+ 
+ 	struct wlr_render_pass *render_pass;
+ 	pixman_region32_t damage;
++
++	// Where the render pass starts, in output buffer coordinates: not 0,0
++	// when what is behind a blur is captured
++	int offset_x, offset_y;
+ };
+ 
+ static void logical_to_buffer_coords(pixman_region32_t *region, const struct render_data *data,
+@@ -883,6 +900,7 @@ struct wlr_scene_buffer *wlr_scene_buffer_create(struct wlr_scene_tree *parent,
+ 	wl_signal_init(&scene_buffer->events.frame_done);
+ 
+ 	pixman_region32_init(&scene_buffer->opaque_region);
++	pixman_region32_init(&scene_buffer->blur_region);
+ 	wl_list_init(&scene_buffer->buffer_release.link);
+ 	wl_list_init(&scene_buffer->renderer_destroy.link);
+ 	scene_buffer->opacity = 1;
+@@ -1185,6 +1203,59 @@ void wlr_scene_buffer_set_color_range(struct wlr_scene_buffer *scene_buffer,
+ 	scene_node_update(&scene_buffer->node, NULL);
+ }
+ 
++void wlr_scene_buffer_set_blur_region(struct wlr_scene_buffer *scene_buffer,
++		const pixman_region32_t *region) {
++	if (region == NULL) {
++		if (pixman_region32_empty(&scene_buffer->blur_region)) {
++			return;
++		}
++		pixman_region32_clear(&scene_buffer->blur_region);
++	} else {
++		if (pixman_region32_equal(&scene_buffer->blur_region, region)) {
++			return;
++		}
++		pixman_region32_copy(&scene_buffer->blur_region, region);
++	}
++	scene_node_update(&scene_buffer->node, NULL);
++}
++
++void wlr_scene_node_set_blur_allowed(struct wlr_scene_node *node, bool allowed) {
++	if (node->blur_disabled == !allowed) {
++		return;
++	}
++	node->blur_disabled = !allowed;
++	scene_node_update(node, NULL);
++}
++
++void wlr_scene_set_blur(struct wlr_scene *scene, int passes, float offset) {
++	if (passes < 0) {
++		passes = 0;
++	} else if (passes > SCENE_BLUR_MAX_PASSES) {
++		passes = SCENE_BLUR_MAX_PASSES;
++	}
++	if (offset < 0) {
++		offset = 0;
++	}
++	if (scene->blur.passes == passes && scene->blur.offset == offset) {
++		return;
++	}
++	scene->blur.passes = passes;
++	scene->blur.offset = offset;
++
++	struct wlr_scene_output *scene_output;
++	wl_list_for_each(scene_output, &scene->outputs, link) {
++		scene_output_damage_whole(scene_output);
++	}
++}
++
++int wlr_scene_get_blur_reach(struct wlr_scene *scene, float scale) {
++	if (scene->blur.passes == 0 || scale <= 0) {
++		return 0;
++	}
++	int margin = scene_blur_margin(scene->blur.passes, scene->blur.offset * scale);
++	return (int)ceil(margin / scale);
++}
++
+ static struct wlr_texture *scene_buffer_get_texture(
+ 		struct wlr_scene_buffer *scene_buffer, struct wlr_renderer *renderer) {
+ 	if (scene_buffer->buffer == NULL || scene_buffer->texture != NULL) {
+@@ -1441,6 +1512,7 @@ struct render_list_entry {
+ 	struct wlr_scene_node *node;
+ 	bool highlight_transparent_region;
+ 	int x, y;
++	struct scene_blur_cache *blur; // may be NULL
+ };
+ 
+ static float get_luminance_multiplier(const struct wlr_color_luminances *src_lum,
+@@ -1448,6 +1520,37 @@ static float get_luminance_multiplier(const struct wlr_color_luminances *src_lum
+ 	return (dst_lum->reference / src_lum->reference) * (src_lum->max / dst_lum->max);
+ }
+ 
++static void scene_entry_render_blur(struct render_list_entry *entry,
++		const struct render_data *data, const pixman_region32_t *render_region) {
++	struct scene_blur_cache *blur = entry->blur;
++	struct wlr_scene_buffer *scene_buffer = wlr_scene_buffer_from_node(entry->node);
++
++	pixman_region32_t clip;
++	pixman_region32_init(&clip);
++	pixman_region32_intersect(&clip, &blur->region, render_region);
++	pixman_region32_translate(&clip, -data->offset_x, -data->offset_y);
++
++	if (!pixman_region32_empty(&clip)) {
++		// The blur was captured in the blending space of the renderer,
++		// encoded with gamma 2.2: drawing it decodes it back
++		wlr_render_pass_add_texture(data->render_pass, &(struct wlr_render_texture_options){
++			.texture = blur->levels[0].texture,
++			.dst_box = {
++				.x = blur->box.x - data->offset_x,
++				.y = blur->box.y - data->offset_y,
++				.width = blur->box.width,
++				.height = blur->box.height,
++			},
++			.clip = &clip,
++			.alpha = &scene_buffer->opacity,
++			.filter_mode = WLR_SCALE_FILTER_NEAREST,
++			.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED,
++			.transfer_function = WLR_COLOR_TRANSFER_FUNCTION_GAMMA22,
++		});
++	}
++	pixman_region32_fini(&clip);
++}
++
+ static void scene_entry_render(struct render_list_entry *entry, const struct render_data *data) {
+ 	struct wlr_scene_node *node = entry->node;
+ 
+@@ -1478,6 +1581,17 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
+ 	logical_to_buffer_coords(&opaque, data, false);
+ 	pixman_region32_subtract(&opaque, &render_region, &opaque);
+ 
++	if (entry->blur != NULL && entry->blur->valid) {
++		scene_entry_render_blur(entry, data, &render_region);
++	}
++
++	if (data->offset_x != 0 || data->offset_y != 0) {
++		dst_box.x -= data->offset_x;
++		dst_box.y -= data->offset_y;
++		pixman_region32_translate(&render_region, -data->offset_x, -data->offset_y);
++		pixman_region32_translate(&opaque, -data->offset_x, -data->offset_y);
++	}
++
+ 	switch (node->type) {
+ 	case WLR_SCENE_NODE_TREE:
+ 		assert(false);
+@@ -1518,7 +1632,9 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
+ 		struct wlr_texture *texture = scene_buffer_get_texture(scene_buffer,
+ 			data->output->output->renderer);
+ 		if (texture == NULL) {
+-			scene_output_damage(data->output, &render_region);
++			if (data->offset_x == 0 && data->offset_y == 0) {
++				scene_output_damage(data->output, &render_region);
++			}
+ 			break;
+ 		}
+ 
+@@ -1777,6 +1893,7 @@ struct wlr_scene_output *wlr_scene_output_create(struct wlr_scene *scene,
+ 	wlr_damage_ring_init(&scene_output->damage_ring);
+ 	pixman_region32_init(&scene_output->pending_commit_damage);
+ 	wl_list_init(&scene_output->damage_highlight_regions);
++	wl_list_init(&scene_output->blur_caches);
+ 
+ 	int prev_output_index = -1;
+ 	struct wl_list *prev_output_link = &scene->outputs;
+@@ -1846,6 +1963,11 @@ void wlr_scene_output_destroy(struct wlr_scene_output *scene_output) {
+ 		highlight_region_destroy(damage);
+ 	}
+ 
++	struct scene_blur_cache *cache, *cache_tmp;
++	wl_list_for_each_safe(cache, cache_tmp, &scene_output->blur_caches, link) {
++		scene_blur_cache_destroy(cache);
++	}
++
+ 	wlr_addon_finish(&scene_output->addon);
+ 	wlr_damage_ring_finish(&scene_output->damage_ring);
+ 	pixman_region32_fini(&scene_output->pending_commit_damage);
+@@ -2315,6 +2437,217 @@ cleanup_transforms:
+ 	return result;
+ }
+ 
++static bool scene_node_blur_allowed(struct wlr_scene_node *node) {
++	for (; node != NULL; node = node->parent != NULL ? &node->parent->node : NULL) {
++		if (node->blur_disabled) {
++			return false;
++		}
++	}
++	return true;
++}
++
++// Like scene_output_damage(), without scheduling a new frame: for the frame
++// being built
++static void scene_output_add_frame_damage(struct wlr_scene_output *scene_output,
++		const pixman_region32_t *damage) {
++	pixman_region32_t clipped;
++	pixman_region32_init(&clipped);
++	pixman_region32_intersect_rect(&clipped, damage, 0, 0,
++		scene_output->output->width, scene_output->output->height);
++	wlr_damage_ring_add(&scene_output->damage_ring, &clipped);
++	pixman_region32_union(&scene_output->pending_commit_damage,
++		&scene_output->pending_commit_damage, &clipped);
++	pixman_region32_fini(&clipped);
++}
++
++/*
++ * Decides which blurs to redo in this frame. A blur depends on everything in
++ * its captured area: it's redone when something there changed, and then the
++ * whole blurred area is damaged. Nothing changed, nothing to do: a still
++ * screen costs no frames.
++ *
++ * Goes from the bottom up, so that the damage of a blur reaches those above.
++ */
++static void scene_output_prepare_blur(struct wlr_scene_output *scene_output,
++		const struct render_data *data, struct render_list_entry *list, int list_len,
++		int buffer_width, int buffer_height) {
++	struct wlr_scene *scene = scene_output->scene;
++	struct wlr_output *output = scene_output->output;
++
++	struct scene_blur_cache *cache, *cache_tmp;
++	wl_list_for_each(cache, &scene_output->blur_caches, link) {
++		cache->used = false;
++		cache->dirty = false;
++	}
++
++	int passes = scene->blur.passes;
++	if (passes == 0 || output->renderer == NULL || !output->renderer->features.blur ||
++			output->allocator == NULL) {
++		goto out;
++	}
++	float offset = scene->blur.offset * data->scale;
++	int margin = scene_blur_margin(passes, offset);
++
++	for (int i = list_len - 1; i >= 0; i--) {
++		struct render_list_entry *entry = &list[i];
++		if (entry->node->type != WLR_SCENE_NODE_BUFFER) {
++			continue;
++		}
++		struct wlr_scene_buffer *scene_buffer = wlr_scene_buffer_from_node(entry->node);
++		if (pixman_region32_empty(&scene_buffer->blur_region) ||
++				!scene_node_blur_allowed(entry->node)) {
++			continue;
++		}
++
++		int width, height;
++		scene_node_get_size(entry->node, &width, &height);
++
++		pixman_region32_t region;
++		pixman_region32_init(&region);
++		pixman_region32_intersect_rect(&region, &scene_buffer->blur_region,
++			0, 0, width, height);
++		pixman_region32_translate(&region,
++			entry->x - data->logical.x, entry->y - data->logical.y);
++		logical_to_buffer_coords(&region, data, false);
++
++		pixman_region32_t visible;
++		pixman_region32_init(&visible);
++		pixman_region32_copy(&visible, &entry->node->visible);
++		pixman_region32_translate(&visible, -data->logical.x, -data->logical.y);
++		logical_to_buffer_coords(&visible, data, true);
++		pixman_region32_intersect(&region, &region, &visible);
++		pixman_region32_fini(&visible);
++		pixman_region32_intersect_rect(&region, &region, 0, 0, buffer_width, buffer_height);
++
++		if (pixman_region32_empty(&region)) {
++			pixman_region32_fini(&region);
++			continue;
++		}
++
++		const pixman_box32_t *ext = pixman_region32_extents(&region);
++		int x1 = ext->x1 - margin > 0 ? ext->x1 - margin : 0;
++		int y1 = ext->y1 - margin > 0 ? ext->y1 - margin : 0;
++		int x2 = ext->x2 + margin < buffer_width ? ext->x2 + margin : buffer_width;
++		int y2 = ext->y2 + margin < buffer_height ? ext->y2 + margin : buffer_height;
++		struct wlr_box box = { .x = x1, .y = y1, .width = x2 - x1, .height = y2 - y1 };
++
++		cache = scene_blur_cache_get(scene_output, scene_buffer);
++		if (cache == NULL) {
++			pixman_region32_fini(&region);
++			continue;
++		}
++		cache->used = true;
++		entry->blur = cache;
++
++		bool dirty = !cache->valid || !wlr_box_equal(&cache->box, &box) ||
++			cache->passes != passes || cache->offset != offset ||
++			!pixman_region32_equal(&cache->region, &region);
++		if (!dirty) {
++			pixman_region32_t changed;
++			pixman_region32_init(&changed);
++			pixman_region32_intersect_rect(&changed, &scene_output->damage_ring.current,
++				box.x, box.y, box.width, box.height);
++			dirty = !pixman_region32_empty(&changed);
++			pixman_region32_fini(&changed);
++		}
++
++		if (dirty) {
++			scene_output_add_frame_damage(scene_output, &cache->region);
++			scene_output_add_frame_damage(scene_output, &region);
++			cache->dirty = true;
++			cache->valid = false;
++			cache->box = box;
++			cache->passes = passes;
++			cache->offset = offset;
++			pixman_region32_copy(&cache->region, &region);
++		}
++		pixman_region32_fini(&region);
++	}
++
++out:
++	// What isn't on this output anymore
++	wl_list_for_each_safe(cache, cache_tmp, &scene_output->blur_caches, link) {
++		if (!cache->used) {
++			scene_blur_cache_destroy(cache);
++		}
++	}
++}
++
++/*
++ * Captures what is behind each blur to redo into its own buffer, with the
++ * same nodes and color handling as the output, and blurs it. This happens
++ * before the output's render pass starts: renderers have one pass at a time.
++ */
++static void scene_output_render_blur(struct wlr_scene_output *scene_output,
++		const struct render_data *data, struct render_list_entry *list, int list_len) {
++	struct wlr_scene *scene = scene_output->scene;
++	struct wlr_renderer *renderer = scene_output->output->renderer;
++
++	struct wlr_color_transform *raw = NULL;
++	if (renderer->features.output_color_transform) {
++		if (scene->blur.raw_transform == NULL) {
++			scene->blur.raw_transform = wlr_color_transform_init_linear_to_inverse_eotf(
++				WLR_COLOR_TRANSFER_FUNCTION_EXT_LINEAR);
++		}
++		raw = scene->blur.raw_transform;
++	}
++
++	for (int i = list_len - 1; i >= 0; i--) {
++		struct render_list_entry *entry = &list[i];
++		struct scene_blur_cache *cache = entry->blur;
++		if (cache == NULL || !cache->dirty) {
++			continue;
++		}
++		cache->valid = false;
++
++		const struct wlr_box *box = &cache->box;
++		if (!scene_blur_cache_ensure_levels(cache, renderer, scene_output->output->allocator,
++				box->width, box->height, cache->passes)) {
++			entry->blur = NULL;
++			continue;
++		}
++
++		struct wlr_render_pass *pass = wlr_renderer_begin_buffer_pass(renderer,
++			cache->levels[0].buffer, NULL);
++		if (pass == NULL) {
++			entry->blur = NULL;
++			continue;
++		}
++
++		struct render_data capture = {
++			.transform = data->transform,
++			.scale = data->scale,
++			.logical = data->logical,
++			.trans_width = data->trans_width,
++			.trans_height = data->trans_height,
++			.output = data->output,
++			.render_pass = pass,
++			.offset_x = box->x,
++			.offset_y = box->y,
++		};
++		pixman_region32_init_rect(&capture.damage, box->x, box->y, box->width, box->height);
++
++		wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
++			.box = { .width = box->width, .height = box->height },
++			.color = { .r = 0, .g = 0, .b = 0, .a = 1 },
++			.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
++		});
++		for (int j = list_len - 1; j > i; j--) {
++			scene_entry_render(&list[j], &capture);
++		}
++		pixman_region32_fini(&capture.damage);
++
++		wlr_log(WLR_DEBUG, "Blurring %dx%d behind a buffer, %d passes",
++			box->width, box->height, cache->passes);
++		cache->valid = wlr_render_pass_submit(pass) &&
++			scene_blur_cache_run_passes(cache, renderer, raw, cache->offset);
++		if (!cache->valid) {
++			wlr_log(WLR_ERROR, "Failed to blur behind a buffer");
++			entry->blur = NULL;
++		}
++	}
++}
++
+ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
+ 		struct wlr_output_state *state, const struct wlr_scene_output_state_options *options) {
+ 	struct wlr_scene_output_state_options default_options = {0};
+@@ -2399,6 +2732,9 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
+ 	struct render_list_entry *list_data = list_con.render_list->data;
+ 	int list_len = list_con.render_list->size / sizeof(*list_data);
+ 
++	scene_output_prepare_blur(scene_output, &render_data, list_data, list_len,
++		resolution_width, resolution_height);
++
+ 	if (debug_damage == WLR_SCENE_DEBUG_DAMAGE_RERENDER) {
+ 		scene_output_damage_whole(scene_output);
+ 	}
+@@ -2521,6 +2857,8 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
+ 		}
+ 	}
+ 
++	scene_output_render_blur(scene_output, &render_data, list_data, list_len);
++
+ 	scene_output->in_point++;
+ 	struct wlr_render_pass *render_pass = wlr_renderer_begin_buffer_pass(output->renderer, buffer,
+ 			&(struct wlr_buffer_pass_options){
+-- 
+2.56.1
+

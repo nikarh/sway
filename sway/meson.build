@@ -49,6 +49,7 @@ sway_sources = files(
 	'commands/assign.c',
 	'commands/bar.c',
 	'commands/bind.c',
+	'commands/blur.c',
 	'commands/border.c',
 	'commands/client.c',
 	'commands/create_output.c',
