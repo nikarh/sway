@@ -9,6 +9,7 @@ It's based on the latest sway **release**, now 1.12, not on upstream's `master`.
 | Feature | In short |
 |---|---|
 | [Hidden windows](#hidden-windows) | a password manager is black in screenshots and shared screens |
+| [Hidden notifications](#hidden-notifications) | the same for layer surfaces of one namespace, such as notification popups |
 | [Permissions in a file of root](#permissions-in-a-file-of-root) | no program can change its own rights |
 | [Only one lock screen](#only-one-lock-screen) | no other program can lock the session and ask for the password |
 | [A lock screen that fades](#a-lock-screen-that-fades) | from the live desktop and back, without a screenshot |
@@ -38,6 +39,24 @@ It works the same for all the ways to capture a screen (`wlr-screencopy`, `ext-i
 
 A window in front of it that may be transparent is black too where they overlap, as the hidden one could shine through.
 
+## Hidden notifications
+
+**Why:** notifications show the beginning of messages, and sometimes a login code. They pop up whenever they like, also
+while I share my screen.
+
+```
+# /etc/sway/permissions
+layer notifications {
+    deny capture
+}
+```
+
+A layer surface (a panel, a dock, notification popups) whose namespace is exactly `notifications` is black in
+screenshots, recordings and shared screens, along with its popups, the same way as a hidden window. Other layer surfaces
+of the same program stay in the picture: my notifications are drawn by Quickshell, and so is the bar, in the namespaces
+`bar-panels` and `bar-panels-outside`. The program picks the namespace when it creates the surface, and can't change it
+afterwards. `sway -d` logs it as `new layer surface: namespace …`.
+
 ## Permissions in a file of root
 
 **Why:** the sway config belongs to the user, so every program of the user can edit it and reload it. Rules for programs
@@ -47,8 +66,8 @@ They are in `/etc/sway/permissions`. Only root can change it, its place is fixed
 it. Sway reads it at the start and with `reload`.
 
 - Without the file, sway works like upstream's.
-- If it has an error, the previous rules stay. If it has one at the start, captures show no window at all until it's
-  fixed. Sway shows what is wrong, with the line.
+- If it has an error, the previous rules stay. If it has one at the start, captures show no window and no layer surface
+  at all until it's fixed. Sway shows what is wrong, with the line.
 - If others than root can change it, it counts as an error.
 
 `man 5 sway-permissions` has the details.
@@ -178,7 +197,7 @@ upstream's `master`, then one commit for each feature. A new release gets a new 
 git fetch --tags upstream
 git switch -c nikarh/1.13 nikarh/1.12
 git rebase --onto 1.13 1.12      # leave out the fixes that are in 1.13
-tests/captures/run.sh            # are hidden windows still hidden?
+tests/captures/run.sh            # are hidden windows and layer surfaces still hidden?
 ```
 
 wlroots is built in, as a subproject: a release, 0.20.3 now, with the patches in `subprojects/packagefiles`. So the

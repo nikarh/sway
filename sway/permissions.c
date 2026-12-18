@@ -12,6 +12,8 @@
 #include <wayland-server-core.h>
 #include "sway/permissions.h"
 #include "sway/config.h"
+#include "sway/layers.h"
+#include "sway/output.h"
 #include "sway/swaynag.h"
 #include "sway/tree/root.h"
 #include "sway/tree/view.h"
@@ -24,6 +26,7 @@
 
 struct permissions {
 	list_t *hidden_windows; // char *, app_id or X11 class
+	list_t *hidden_layers; // char *, namespaces of layer surfaces
 	list_t *lockers; // char *, AppArmor profiles. Anyone may lock if it's empty
 	bool hide_all; // there are rules, but they can't be read
 };
@@ -36,6 +39,7 @@ static struct permissions *permissions_create(void) {
 		sway_abort("Unable to allocate the permissions");
 	}
 	rules->hidden_windows = create_list();
+	rules->hidden_layers = create_list();
 	rules->lockers = create_list();
 	return rules;
 }
@@ -45,6 +49,7 @@ static void permissions_destroy(struct permissions *rules) {
 		return;
 	}
 	list_free_items_and_destroy(rules->hidden_windows);
+	list_free_items_and_destroy(rules->hidden_layers);
 	list_free_items_and_destroy(rules->lockers);
 	free(rules);
 }
@@ -131,13 +136,16 @@ static void report(struct swaynag_instance *swaynag, int line, const char *error
 
 static char *parse_block(struct parser *parser, struct permissions *rules) {
 	bool window = strcmp(parser->word, "window") == 0;
-	if (!window && strcmp(parser->word, "profile") != 0) {
-		return format_str("expected \"window\" or \"profile\", not \"%s\"",
-			parser->word);
+	bool layer = strcmp(parser->word, "layer") == 0;
+	if (!window && !layer && strcmp(parser->word, "profile") != 0) {
+		return format_str("expected \"window\", \"layer\" or \"profile\", "
+			"not \"%s\"", parser->word);
 	}
+	const char *kind = window ? "window" : layer ? "layer" : "profile";
 	if (next_token(parser) != TOKEN_WORD) {
-		return format_str("expected the %s", window ?
-			"app_id of the window" : "name of the AppArmor profile");
+		return format_str("expected the %s", window ? "app_id of the window" :
+			layer ? "namespace of the layer surface" :
+			"name of the AppArmor profile");
 	}
 	char *name = strdup(parser->word);
 	if (name == NULL) {
@@ -151,8 +159,10 @@ static char *parse_block(struct parser *parser, struct permissions *rules) {
 	}
 
 	// Each kind has one rule so far
-	const char *verb = window ? "deny" : "allow";
-	const char *what = window ? "capture" : "lock";
+	const char *verb = window || layer ? "deny" : "allow";
+	const char *what = window || layer ? "capture" : "lock";
+	list_t *list = window ? rules->hidden_windows :
+		layer ? rules->hidden_layers : rules->lockers;
 	while (true) {
 		enum token_type token = next_word_or_brace(parser);
 		if (token == TOKEN_CLOSE) {
@@ -164,12 +174,11 @@ static char *parse_block(struct parser *parser, struct permissions *rules) {
 		}
 		if (strcmp(parser->word, verb) != 0 || next_token(parser) != TOKEN_WORD ||
 				strcmp(parser->word, what) != 0) {
-			error = format_str("a %s can only have \"%s %s\"",
-				window ? "window" : "profile", verb, what);
+			error = format_str("a %s can only have \"%s %s\"", kind, verb, what);
 			goto out;
 		}
 
-		list_add(window ? rules->hidden_windows : rules->lockers, strdup(name));
+		list_add(list, strdup(name));
 
 		const char *before = parser->pos;
 		token = next_token(parser);
@@ -250,14 +259,14 @@ void permissions_load(struct swaynag_instance *swaynag) {
 			break;
 		}
 		error = token == TOKEN_WORD ? parse_block(&parser, rules) :
-			strdup("expected \"window\" or \"profile\"");
+			strdup("expected \"window\", \"layer\" or \"profile\"");
 	}
 
 	if (error != NULL) {
 		report(swaynag, content ? parser.line : 0, error,
 			permissions && !permissions->hide_all ?
 			"The previous permissions stay in use" :
-			"Until that is fixed, captures don't show any window");
+			"Until that is fixed, captures show no windows and no layer surfaces");
 		free(error);
 		permissions_destroy(rules);
 		free(content);
@@ -273,6 +282,13 @@ void permissions_load(struct swaynag_instance *swaynag) {
 	permissions_destroy(permissions);
 	permissions = rules;
 	root_for_each_container(update_view_iterator, NULL);
+	for (int i = 0; i < root->outputs->length; ++i) {
+		struct sway_output *output = root->outputs->items[i];
+		struct sway_layer_surface *layer;
+		wl_list_for_each(layer, &output->layer_surfaces, link) {
+			layer_update_hidden(layer);
+		}
+	}
 }
 
 void permissions_finish(void) {
@@ -286,6 +302,18 @@ bool permissions_hide_window(const char *app_id) {
 	}
 	for (int i = 0; app_id && i < permissions->hidden_windows->length; ++i) {
 		if (strcmp(permissions->hidden_windows->items[i], app_id) == 0) {
+			return true;
+		}
+	}
+	return permissions->hide_all;
+}
+
+bool permissions_hide_layer(const char *namespace) {
+	if (permissions == NULL) {
+		return false;
+	}
+	for (int i = 0; namespace && i < permissions->hidden_layers->length; ++i) {
+		if (strcmp(permissions->hidden_layers->items[i], namespace) == 0) {
 			return true;
 		}
 	}

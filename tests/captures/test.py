@@ -12,6 +12,7 @@ SWAY = BUILD + "/sway/sway"
 MSG = BUILD + "/swaymsg/swaymsg"
 CAP = "/usr/local/bin/capture"
 WIN = "/usr/local/bin/window"
+LAYER = "/usr/local/bin/layer"
 ETC = "/etc/sway/permissions"
 RED, MAG, GRN = (255, 0, 0), (255, 0, 255), (0, 255, 0)
 ok = bad = 0
@@ -306,6 +307,60 @@ if part("transparent"):
         c.most_common(4),
     )
     s.stop()
+if part("layers"):
+    BLUE, YEL, CYAN, ORA = (0, 0, 255), (255, 255, 0), (0, 255, 255), (255, 128, 0)
+    LAYERS = HIDE + "layer notifications {\n    deny capture\n}\n"
+
+    def layers_seen(c):
+        return [n(c, x) for x in (BLUE, YEL, CYAN, ORA)]
+
+    rules(LAYERS)
+    s = Sway()
+    windows(s)
+    s.run(LAYER, "notifications", "700", "50", "0000ff", "ffff00")
+    s.run(LAYER, "bar-panels", "700", "450", "00ffff", "ff8000")
+    time.sleep(0.5)
+    base = {}
+    for m in METHODS:
+        rules(None)
+        s.msg("reload")
+        time.sleep(0.5)
+        base[m], i = s.cap(*m)
+        check(
+            f"{m[0]}/{m[1]}: (without rules all layer surfaces and popups are there)",
+            all(v > 10000 for v in layers_seen(base[m])),
+            (i, base[m] and base[m].most_common(6)),
+        )
+        rules(LAYERS)
+        s.msg("reload")
+        time.sleep(0.5)
+        c, i = s.cap(*m)
+        seen = layers_seen(c)
+        check(
+            f"{m[0]}/{m[1]}: hides the layer surface \"notifications\" and its popup, not \"bar-panels\"",
+            c
+            and seen[0] == 0
+            and seen[1] == 0
+            and abs(seen[2] - n(base[m], CYAN)) < 150
+            and abs(seen[3] - n(base[m], ORA)) < 150
+            and n(c, RED) == 0
+            and n(c, (0, 0, 0)) >= n(base[m], BLUE) + n(base[m], YEL) + n(base[m], RED) - 400,
+            (i, c and c.most_common(8)),
+        )
+    s.stop()
+    rules(LAYERS)
+    s = Sway()
+    s.run(LAYER, "notifications", "700", "50", "0000ff", "ffff00")
+    s.run(LAYER, "bar-panels", "700", "450", "00ffff", "ff8000")
+    time.sleep(0.5)
+    c, i = s.cap("ext")
+    seen = layers_seen(c)
+    check(
+        "a layer surface that appears after the rules are read",
+        seen[0] + seen[1] == 0 and seen[2] > 10000 and seen[3] > 10000,
+        (c and c.most_common(6)),
+    )
+    check("sway exits cleanly", s.stop() == 0)
 if part("x11"):
     rules("window Secretx11 { deny capture }\n")
     s = Sway()
@@ -361,6 +416,7 @@ if part("file"):
         ("a typo", "windw org.keepassxc.KeePassXC {\n deny capture\n}\n", {}),
         ("no }", "window a {\n deny capture\n", {}),
         ("a wrong rule", "window a {\n allow capture\n}\n", {}),
+        ("a wrong rule for a layer", "layer a {\n allow lock\n}\n", {}),
         ("an exception for a program", HIDE + "program /usr/bin/hyprlock {\n allow capture\n}\n", {}),
         ("not text", "window a\0b {", {}),
     ):
@@ -384,6 +440,9 @@ if part("file"):
     time.sleep(0.6)
     c, i = s.cap("ext")
     check("an error on reload keeps the rules", n(c, RED) == 0 and n(c, GRN) > 1000, c.most_common(4))
+    s.stop()
+    s, c, l = start(HIDE + "layer notifications {\n deny capture\n}\n")
+    check("with a rule for a layer surface", n(c, RED) == 0 and n(c, GRN) > 1000 and not l, l)
     s.stop()
     s, c, l = start(HIDE + "profile hyprlock {\n allow lock\n}\n")
     check("with a rule for the lock screen", n(c, RED) == 0 and n(c, GRN) > 1000 and not l, l)

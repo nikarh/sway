@@ -201,6 +201,7 @@ struct sway_xwayland_unmanaged {
 struct sway_popup_desc {
 	struct wlr_scene_node *relative;
 	struct sway_view *view;
+	bool hidden; // from captures, for those of a layer surface. A view has its own
 };
 
 struct sway_xdg_popup {

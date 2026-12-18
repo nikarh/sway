@@ -16,6 +16,7 @@
 #include "sway/input/seat.h"
 #include "sway/layers.h"
 #include "sway/output.h"
+#include "sway/permissions.h"
 #include "sway/server.h"
 #include "sway/tree/arrange.h"
 #include "sway/tree/workspace.h"
@@ -480,6 +481,7 @@ void handle_layer_shell_surface(struct wl_listener *listener, void *data) {
 
 	surface->output = output;
 	wl_list_insert(&output->layer_surfaces, &surface->link);
+	layer_update_hidden(surface);
 
 	// now that the surface's output is known, we can advertise its scale
 	wlr_fractional_scale_v1_notify_scale(surface->layer_surface->surface,

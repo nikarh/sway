@@ -9,6 +9,7 @@
 #include <wlr/util/region.h>
 #include <wlr/util/transform.h>
 #include "log.h"
+#include "sway/layers.h"
 #include "sway/output.h"
 #include "sway/permissions.h"
 #include "sway/scene_descriptor.h"
@@ -25,6 +26,11 @@ void view_update_hidden(struct sway_view *view) {
 	wlr_scene_node_set_enabled(&view->image_capture_scene->tree.node, !view->hidden);
 }
 
+void layer_update_hidden(struct sway_layer_surface *layer) {
+	// The namespace can't change, only the rules
+	layer->desc.hidden = permissions_hide_layer(layer->layer_surface->namespace);
+}
+
 // Adds what is visible of the hidden windows, in layout coordinates
 static void add_hidden_region(struct wlr_scene_node *node, bool hidden,
 		const struct wlr_scene_node *ignore, pixman_region32_t *region) {
@@ -38,9 +44,12 @@ static void add_hidden_region(struct wlr_scene_node *node, bool hidden,
 		// Never drawn, but as large as the window with its titlebar
 		ignore = &view->output_handler->node;
 	}
-	// Popups are in a layer of their own, above all windows
+	struct sway_layer_surface *layer =
+		scene_descriptor_try_get(node, SWAY_SCENE_DESC_LAYER_SHELL);
+	hidden = hidden || (layer && layer->desc.hidden);
+	// Popups are in a layer of their own, above all windows and layer surfaces
 	struct sway_popup_desc *popup = scene_descriptor_try_get(node, SWAY_SCENE_DESC_POPUP);
-	hidden = hidden || (popup && popup->view && popup->view->hidden);
+	hidden = hidden || (popup && (popup->hidden || (popup->view && popup->view->hidden)));
 #if WLR_HAS_XWAYLAND
 	struct sway_xwayland_unmanaged *unmanaged =
 		scene_descriptor_try_get(node, SWAY_SCENE_DESC_XWAYLAND_UNMANAGED);
