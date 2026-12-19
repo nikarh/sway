@@ -2,7 +2,8 @@
 // takes a picture of the screen, or of one window (by app_id or title), with
 // exactly that protocol.
 // With ext and a number of frames (0: until it is stopped), it goes on in the
-// same session, puts each frame in the file and prints "frame <n>".
+// same session, puts each frame in the file and prints "frame <n>". When the
+// session ends it prints "failed 2" for a frame it waited for, then "stopped".
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <gbm.h>
@@ -200,6 +201,7 @@ static void c_dn(void *a, struct ext_image_copy_capture_session_v1 *s) {
 
 static void c_st(void *a, struct ext_image_copy_capture_session_v1 *s) {
 	puts("stopped");
+	fflush(stdout);
 	exit(3);
 }
 static const struct ext_image_copy_capture_session_v1_listener cl = {c_sz, c_sh, c_dd,
@@ -239,6 +241,13 @@ static void f_r(void *a, struct ext_image_copy_capture_frame_v1 *f) {
 }
 
 static void f_f(void *a, struct ext_image_copy_capture_frame_v1 *f, uint32_t r) {
+	if (frames != 1 && r == EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_STOPPED) {
+		// The session ends too: "stopped" follows
+		printf("failed %u\n", r);
+		fflush(stdout);
+		ext_image_copy_capture_frame_v1_destroy(f);
+		return;
+	}
 	if (frames == 1 || r != EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS) {
 		printf("failed %u\n", r);
 		exit(3);

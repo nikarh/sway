@@ -13,13 +13,15 @@ wasn't capturing when the last frame was rendered.
 
 The source keeps the last frame it rendered. A session that asks for a frame
 and has damage gets that frame again if the scene didn't change. The frame
-has no damage, so no other session gets it.
+has no damage, so no other session gets it. It is dropped when the output
+is disabled, which the last session that stops does, also when the source
+is destroyed.
 ---
- types/ext_image_capture_source_v1/scene.c | 34 ++++++++++++++++++++++-
- 1 file changed, 33 insertions(+), 1 deletion(-)
+ types/ext_image_capture_source_v1/scene.c | 37 ++++++++++++++++++++++-
+ 1 file changed, 36 insertions(+), 1 deletion(-)
 
 diff --git a/types/ext_image_capture_source_v1/scene.c b/types/ext_image_capture_source_v1/scene.c
-index 7d4b892..27751db 100644
+index 7d4b892..67e96a2 100644
 --- a/types/ext_image_capture_source_v1/scene.c
 +++ b/types/ext_image_capture_source_v1/scene.c
 @@ -20,6 +20,8 @@ struct scene_node_source {
@@ -83,14 +85,17 @@ index 7d4b892..27751db 100644
  
  	pixman_region32_t full_damage;
  	pixman_region32_init_rect(&full_damage, 0, 0, buffer->width, buffer->height);
-@@ -255,6 +286,7 @@ static const struct wlr_output_impl output_impl = {
- };
- 
- static void source_destroy(struct scene_node_source *source) {
+@@ -261,6 +292,10 @@ static void source_destroy(struct scene_node_source *source) {
+ 	wlr_ext_image_capture_source_v1_finish(&source->base);
+ 	wlr_scene_output_destroy(source->scene_output);
+ 	wlr_output_finish(&source->output);
++	// The sessions stopped above disabled the output, which dropped the last
++	// frame already. Only now nothing can use it any more.
 +	wlr_buffer_unlock(source->last_buffer);
- 	wl_list_remove(&source->node_destroy.link);
- 	wl_list_remove(&source->scene_output_destroy.link);
- 	wl_list_remove(&source->output_frame.link);
++	source->last_buffer = NULL;
+ 	wlr_backend_finish(&source->backend);
+ 	free(source);
+ }
 -- 
 2.56.1
 

@@ -37,6 +37,8 @@ def user(cmd, env={}, **k):
         "XDG_RUNTIME_DIR": RT,
         "HOME": "/tmp/home",
         "PATH": f"/usr/bin:{BUILD}/swaynag:{BUILD}/swaybar",
+        # For a build with sanitizers
+        **{k: v for k, v in os.environ.items() if k.endswith("SAN_OPTIONS")},
         **env,
     }
     return dict(args=["setpriv", "--reuid", "1000", "--regid", "1000", "--clear-groups", *cmd], env=e, **k)
@@ -202,6 +204,43 @@ def part(name):
     if r:
         print("\n# " + name, flush=True)
     return r
+
+
+class Live:
+    """A capture that goes on, in one session: the frames so far, and the last one"""
+
+    def __init__(s, sway, app, f):
+        s.f = f
+        if os.path.exists(f):
+            os.unlink(f)
+        os.chmod(os.path.dirname(f), 0o1777)
+        s.p = sp.Popen(**user([CAP, "window:" + app, "shm", f, "0"], sway.env, stdout=sp.PIPE, text=True))
+        s.frames = []
+        threading.Thread(target=lambda: s.frames.extend(s.p.stdout), daemon=True).start()
+
+    def wait(s, n, secs=2):
+        for _ in range(int(secs * 20)):
+            if len(s.frames) >= n:
+                return True
+            time.sleep(0.05)
+        return False
+
+    def colors(s):
+        b = open(s.f, "rb").read().split(b"\n", 1)[1]
+        return collections.Counter(zip(b[0::3], b[1::3], b[2::3]))
+
+    def stop(s):
+        s.p.kill()
+        s.p.wait()
+
+    def ended(s, secs=3):
+        """Its exit code once it ended by itself, and what it printed last"""
+        try:
+            s.p.wait(secs)
+        except sp.TimeoutExpired:
+            s.stop()
+        time.sleep(0.1)
+        return s.p.returncode, [l.strip() for l in s.frames if not l.startswith("frame")]
 
 
 if part("methods"):
@@ -518,33 +557,6 @@ if part("offscreen"):
     # later changes come too, and it gets frame callbacks while it is captured, only then.
     BLUE = (0, 0, 255)
 
-    class Live:
-        """A capture that goes on, in one session: the frames so far, and the last one"""
-
-        def __init__(s, sway, app, f):
-            s.f = f
-            if os.path.exists(f):
-                os.unlink(f)
-            os.chmod(os.path.dirname(f), 0o1777)
-            s.p = sp.Popen(**user([CAP, "window:" + app, "shm", f, "0"], sway.env, stdout=sp.PIPE, text=True))
-            s.frames = []
-            threading.Thread(target=lambda: s.frames.extend(s.p.stdout), daemon=True).start()
-
-        def wait(s, n, secs=2):
-            for _ in range(int(secs * 20)):
-                if len(s.frames) >= n:
-                    return True
-                time.sleep(0.05)
-            return False
-
-        def colors(s):
-            b = open(s.f, "rb").read().split(b"\n", 1)[1]
-            return collections.Counter(zip(b[0::3], b[1::3], b[2::3]))
-
-        def stop(s):
-            s.p.kill()
-            s.p.wait()
-
     def callbacks():
         try:
             return int(open("/tmp/frames").read())
@@ -618,6 +630,88 @@ if part("offscreen"):
         (h.frames, i, c and c.most_common(3)),
     )
     check("sway exits cleanly", s.stop() == 0)
+if part("closed"):
+    # A window that is closed while it is captured: sway goes on, and each capture is told
+    # that it ended, also a frame it was waiting for.
+    os.makedirs("/tmp/live", exist_ok=True)
+
+    def alive(s):
+        return s.p.poll() is None and '"human_readable"' in s.msg("-t", "get_version")
+
+    def why(s):
+        return open("/tmp/sway.log").read().splitlines()[-2:]
+
+    def close(s, app):
+        s.msg(f'[app_id="{app}"] kill')
+
+    def stopped(name, s, *lives, failed=False):
+        ends = [l.ended() for l in lives]
+        check(
+            f"{name}: " + ("each capture is" if len(lives) > 1 else "the capture is") + " told it ended",
+            all(e[0] == 3 and e[1][-1:] == ["stopped"] and (not failed or "failed 2" in e[1]) for e in ends),
+            ends,
+        )
+        check(f"{name}: sway goes on", alive(s), why(s))
+        check(f"{name}: sway exits cleanly", s.stop() == 0, why(s))
+
+    rules(None)
+    s = Sway()
+    s.run("env", "FRAMES=/tmp/live/frames", WIN, "gone", "ff0000")
+    a = Live(s, "gone", "/tmp/live/a.ppm")
+    a.wait(5)
+    close(s, "gone")
+    stopped("on the screen, while it draws", s, a)
+
+    s = Sway()
+    s.msg("workspace 2")
+    s.run(WIN, "gone", "ff0000")
+    s.msg("workspace 1")
+    a = Live(s, "gone", "/tmp/live/a.ppm")
+    a.wait(1)
+    close(s, "gone")
+    stopped("on a workspace that isn't shown", s, a)
+
+    s = Sway()
+    s.run(WIN, "gone", "ff0000")
+    a = Live(s, "gone", "/tmp/live/a.ppm")
+    a.wait(1)
+    b = Live(s, "gone", "/tmp/live/b.ppm")
+    b.wait(1)
+    close(s, "gone")
+    stopped("two captures of it", s, a, b)
+
+    s = Sway()
+    s.msg("workspace 2")
+    s.run(WIN, "gone", "ff0000")
+    s.msg("workspace 1")
+    a = Live(s, "gone", "/tmp/live/a.ppm")
+    a.wait(1)
+    b = Live(s, "gone", "/tmp/live/b.ppm")
+    b.wait(1)
+    a.stop()
+    time.sleep(0.3)
+    close(s, "gone")
+    stopped("two captures, one stopped before", s, b)
+
+    s = Sway()
+    s.run(WIN, "gone", "ff0000")
+    a = Live(s, "gone", "/tmp/live/a.ppm")
+    check("(a capture of it that is stopped got a frame)", a.wait(1), a.frames)
+    a.stop()
+    time.sleep(0.3)
+    close(s, "gone")
+    time.sleep(0.5)
+    check("a capture stopped, then the window closed: sway goes on", alive(s), why(s))
+    check("a capture stopped, then the window closed: sway exits cleanly", s.stop() == 0, why(s))
+
+    s = Sway()
+    s.run(WIN, "gone", "ff0000")
+    a = Live(s, "gone", "/tmp/live/a.ppm")
+    a.wait(1)
+    # The window doesn't change: the capture waits for its next frame
+    time.sleep(0.5)
+    close(s, "gone")
+    stopped("while a frame is waited for", s, a, failed=True)
 if part("file"):
 
     def start(text, **k):
