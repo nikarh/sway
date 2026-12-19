@@ -25,7 +25,7 @@ On Arch it's `sway-nikarh-git` in [my pacman repository](https://github.com/nika
 **Why:** every program on a Wayland desktop with sway can take a screenshot whenever it likes, and nothing shows that it
 did. When I share my screen, the password manager shouldn't be in the picture either.
 
-![The same screenshot without and with the rule](https://raw.githubusercontent.com/nikarh/sway/media/hidden-window.png)
+<img src="https://raw.githubusercontent.com/nikarh/sway/media/share.webp" width="880" alt="A meeting in Chromium starts sharing the screen: the share picker shows it with KeePassXC black, and in the meeting KeePassXC and a notification popup are black too">
 
 ```
 # /etc/sway/permissions
@@ -56,7 +56,8 @@ A layer surface (a panel, a dock, notification popups) whose namespace is exactl
 screenshots, recordings and shared screens, along with its popups, the same way as a hidden window. Other layer surfaces
 of the same program stay in the picture: my notifications are drawn by Quickshell, and so is the bar, in the namespaces
 `bar-panels` and `bar-panels-outside`. The program picks the namespace when it creates the surface, and can't change it
-afterwards. `sway -d` logs it as `new layer surface: namespace …`.
+afterwards. `sway -d` logs it as `new layer surface: namespace …`. The animation under
+[Hidden windows](#hidden-windows) shows a popup on the screen and in a shared one.
 
 ## Permissions in a file of root
 
@@ -122,7 +123,7 @@ bindings still work over it. Pressing the one that locks before typing the passw
 
 ## A lock screen that fades
 
-![The lock screen fading in over the desktop and out again](https://raw.githubusercontent.com/nikarh/sway/media/lock.webp)
+<img src="https://raw.githubusercontent.com/nikarh/sway/media/lock.webp" width="880" alt="hyprlock fading in over the live desktop, KeePassXC included, and out again after the password">
 
 **Why:** sway shows nothing but black as soon as it's asked to lock. A lock screen that wants to fade from the desktop has
 to take a screenshot of it first, and windows that are hidden from those are black in the fade.
@@ -143,7 +144,7 @@ It locks no later than before: from the request on, no other program gets any in
 **Why:** my notifications and panels are translucent cards. Without blur, the text of the window behind them shows
 through and mixes with theirs, so they had to be nearly opaque.
 
-![The same notification without and with blur](https://raw.githubusercontent.com/nikarh/sway/media/blur.png)
+<img src="https://raw.githubusercontent.com/nikarh/sway/media/blur.webp" width="880" alt="A notification card over the moon, with blur, without it, and with it again while a terminal slides behind it">
 
 A program asks for blur behind a part of its window or layer surface with `ext-background-effect-v1`, a standard
 protocol. It gives the shape, such as a card with rounded corners, and sway blurs what is behind exactly that. Quickshell
@@ -164,6 +165,8 @@ A blur is only redone when something changed behind it, so a still screen costs 
 hidden from captures would show its colors there: in screenshots, such a blur is black too.
 
 ## No flicker at the start
+
+<img src="https://raw.githubusercontent.com/nikarh/sway/media/start.webp" width="880" alt="The login screen hands over to the desktop: with sway 1.12 there is black in between, with this fork it fades">
 
 **Why:** sway's first frame is always black, because the wallpaper comes from `swaybg`, which can only connect once sway
 is running. And the screen turned off and on when sway started after the boot splash: wlroots lowers the connector's
@@ -229,7 +232,10 @@ git fetch --tags upstream
 git switch -c nikarh/1.13 nikarh/1.12
 git rebase --onto 1.13 1.12      # leave out the fixes that are in 1.13
 tests/captures/run.sh            # are hidden windows and layer surfaces still hidden?
+tests/lock/run.sh                # and the lock screen, in a VM
 ```
+
+The animations here are recorded from real runs in the same VM, filmed from its monitors: `tests/demo/record.sh`.
 
 wlroots is built in, as a subproject: a release, 0.20.3 now, with the patches in `subprojects/packagefiles`. So the
 system doesn't need it, and an update of the system's wlroots changes nothing here. Five of the patches are mine, the
