@@ -122,6 +122,8 @@ bindings still work over it. Pressing the one that locks before typing the passw
 
 ## A lock screen that fades
 
+![The lock screen fading in over the desktop and out again](https://raw.githubusercontent.com/nikarh/sway/media/lock.webp)
+
 **Why:** sway shows nothing but black as soon as it's asked to lock. A lock screen that wants to fade from the desktop has
 to take a screenshot of it first, and windows that are hidden from those are black in the fade.
 
