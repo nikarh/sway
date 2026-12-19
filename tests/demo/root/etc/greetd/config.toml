@@ -1,0 +1,10 @@
+# As on my desktop, from my dotfiles: hyprlock in a sway of its own
+[terminal]
+vt = 1
+
+[general]
+source_profile = false
+
+[default_session]
+command = "systemd-cat --identifier=greeter sway --unsupported-gpu -c /etc/greetd/sway.conf"
+user = "greeter"

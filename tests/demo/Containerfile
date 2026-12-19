@@ -1,0 +1,16 @@
+# The VM of the lock tests, with the programs that the recordings show. Built on top of tests/lock/Containerfile
+FROM localhost/sway-lock-test
+RUN pacman -Syu --noconfirm --needed bat chromium dbus inter-font keepassxc libnotify libwebp-utils noto-fonts pipewire \
+	nss openssl python-pillow ttf-hack-nerd ttf-jetbrains-mono wireplumber xdg-desktop-portal && \
+	# sway 1.12 as released, for the comparison at the start: in a folder of its own, with its wlroots
+	pacman -Sw --noconfirm sway wlroots0.20 && mkdir -p /opt/upstream && \
+	for p in /var/cache/pacman/pkg/sway-1*.pkg.tar.zst /var/cache/pacman/pkg/wlroots0.20-*.pkg.tar.zst; do \
+		bsdtar -xf "$p" -C /opt/upstream usr/bin usr/lib 2> /dev/null || bsdtar -xf "$p" -C /opt/upstream usr; done && \
+	rm -rf /var/cache/pacman/pkg/*
+# My forks of Quickshell (the share picker needs its ForeignToplevelList) and xdg-desktop-portal-wlr, as on my desktop:
+# from my package repository, github.com/nikarh/arch-repo
+RUN pacman-key --init && \
+	curl -fsSL https://raw.githubusercontent.com/nikarh/arch-repo/main/repo-signing.pub.asc | pacman-key --add - && \
+	pacman-key --lsign-key BA62FFDA500B760F && \
+	printf '\n[nikarh]\nServer = https://github.com/nikarh/arch-repo/releases/download/repo-$arch\n' >> /etc/pacman.conf && \
+	pacman -Sy --noconfirm --needed quickshell-nikarh-git xdg-desktop-portal-wlr-nikarh-git && rm -rf /var/cache/pacman/pkg/*

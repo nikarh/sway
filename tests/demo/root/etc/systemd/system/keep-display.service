@@ -1,0 +1,7 @@
+[Unit]
+Description=Keep the last picture on the screen while the login screen hands over to the session
+Before=greetd.service
+
+[Service]
+OpenFile=/dev/dri/renderD128:gpu0:graceful
+ExecStart=/usr/bin/sleep infinity

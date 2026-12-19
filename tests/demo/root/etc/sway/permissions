@@ -1,0 +1,7 @@
+window org.keepassxc.KeePassXC {
+    deny capture
+}
+
+layer notifications {
+    deny capture
+}
