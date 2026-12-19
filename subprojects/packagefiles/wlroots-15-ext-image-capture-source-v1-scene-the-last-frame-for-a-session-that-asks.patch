@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nikolay Arhipov <n@arhipov.net>
+Date: Sat, 19 Dec 2026 10:56:55 +0200
+Subject: [PATCH] ext-image-capture-source-v1/scene: the last frame for a
+ session that asks
+
+A session that starts while another one already captures the same node got
+no first frame: the source renders only when the scene changes, and asking
+for a frame only set needs_frame, which nothing acts on for this output. A
+window that is on no output never got one at all: it gets frame callbacks
+only from these frames, so it doesn't draw. The same for a session that
+wasn't capturing when the last frame was rendered.
+
+The source keeps the last frame it rendered. A session that asks for a frame
+and has damage gets that frame again if the scene didn't change. The frame
+has no damage, so no other session gets it.
+---
+ types/ext_image_capture_source_v1/scene.c | 34 ++++++++++++++++++++++-
+ 1 file changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/types/ext_image_capture_source_v1/scene.c b/types/ext_image_capture_source_v1/scene.c
+index 7d4b892..27751db 100644
+--- a/types/ext_image_capture_source_v1/scene.c
++++ b/types/ext_image_capture_source_v1/scene.c
+@@ -20,6 +20,8 @@ struct scene_node_source {
+ 	struct wlr_scene_output *scene_output;
+ 
+ 	size_t num_started;
++	// What the last frame showed
++	struct wlr_buffer *last_buffer;
+ 
+ 	struct wl_listener node_destroy;
+ 	struct wl_listener scene_output_destroy;
+@@ -137,7 +139,31 @@ static void source_request_frame(struct wlr_ext_image_capture_source_v1 *base,
+ 	if (source->output.frame_pending) {
+ 		wlr_output_send_frame(&source->output);
+ 	}
+-	if (schedule_frame) {
++	if (!schedule_frame) {
++		return;
++	}
++
++	// The session has damage that no frame it got covers. A frame is only
++	// rendered when the scene changes: if it did, one comes soon. If not, the
++	// session started next to another one that already got the frame, or it
++	// wasn't capturing when the frame was rendered: it gets the last one
++	// again. A surface that is on no output gets frame callbacks from these
++	// frames alone, it may never change otherwise. Without damage the frame
++	// goes to no other session.
++	if (source->scene_output != NULL &&
++			!pixman_region32_empty(&source->scene_output->pending_commit_damage)) {
++		wlr_output_schedule_frame(&source->output);
++	} else if (source->last_buffer != NULL) {
++		pixman_region32_t no_damage;
++		pixman_region32_init(&no_damage);
++		struct scene_node_source_frame_event frame_event = {
++			.base = { .damage = &no_damage },
++			.buffer = source->last_buffer,
++		};
++		clock_gettime(CLOCK_MONOTONIC, &frame_event.when);
++		wl_signal_emit_mutable(&source->base.events.frame, &frame_event.base);
++		pixman_region32_fini(&no_damage);
++	} else {
+ 		wlr_output_update_needs_frame(&source->output);
+ 	}
+ }
+@@ -210,6 +236,8 @@ static bool output_commit(struct wlr_output *output, const struct wlr_output_sta
+ 	struct scene_node_source *source = wl_container_of(output, source, output);
+ 
+ 	if ((state->committed & WLR_OUTPUT_STATE_ENABLED) && !state->enabled) {
++		wlr_buffer_unlock(source->last_buffer);
++		source->last_buffer = NULL;
+ 		return true;
+ 	}
+ 
+@@ -223,6 +251,9 @@ static bool output_commit(struct wlr_output *output, const struct wlr_output_sta
+ 	}
+ 
+ 	struct wlr_buffer *buffer = state->buffer;
++	wlr_buffer_lock(buffer);
++	wlr_buffer_unlock(source->last_buffer);
++	source->last_buffer = buffer;
+ 
+ 	pixman_region32_t full_damage;
+ 	pixman_region32_init_rect(&full_damage, 0, 0, buffer->width, buffer->height);
+@@ -255,6 +286,7 @@ static const struct wlr_output_impl output_impl = {
+ };
+ 
+ static void source_destroy(struct scene_node_source *source) {
++	wlr_buffer_unlock(source->last_buffer);
+ 	wl_list_remove(&source->node_destroy.link);
+ 	wl_list_remove(&source->scene_output_destroy.link);
+ 	wl_list_remove(&source->output_frame.link);
+-- 
+2.56.1
+

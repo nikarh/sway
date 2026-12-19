@@ -215,6 +215,9 @@ executed, and a shell can load the same one. It's read again with `reload`.
 - **Fixes from upstream that aren't released yet**, mostly crashes, and two for the lock screen: an X11 menu could keep
   the keyboard, and other programs could take it while the screen was locked.
 - **A monitor that is connected while the screen is locked** never shows the desktop. It could, for a moment.
+- **A window that isn't on the screen can be shared.** A capture of a window that started while another one of it was
+  running got no picture until the window changed. A window on a workspace that isn't shown never did: it only draws for
+  the captures.
 
 ## How this fork is kept
 
@@ -229,7 +232,7 @@ tests/captures/run.sh            # are hidden windows and layer surfaces still h
 ```
 
 wlroots is built in, as a subproject: a release, 0.20.3 now, with the patches in `subprojects/packagefiles`. So the
-system doesn't need it, and an update of the system's wlroots changes nothing here. Four of the patches are mine, the
+system doesn't need it, and an update of the system's wlroots changes nothing here. Five of the patches are mine, the
 others are fixes from its `master`:
 
 | | |
@@ -237,6 +240,7 @@ others are fixes from its `master`:
 | `wlroots-11-capture-…` | one place to filter what captures get |
 | `wlroots-12-ext-background-effect-…` | the protocol for blur, from wlroots' `master` |
 | `wlroots-13-render-…`, `wlroots-14-scene-…` | the blur itself |
+| `wlroots-15-ext-image-capture-source-v1-scene-…` | the last frame for a capture of a window that asks for one |
 | `wlroots-keep-max-bpc` | no modeset after the boot splash |
 
 To build it, follow [upstream's instructions](../README.md#compiling-from-source), after

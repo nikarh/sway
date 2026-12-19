@@ -1,5 +1,8 @@
-// capture <screencopy|ext|export|window:app_id> <shm|dmabuf> <file.ppm>: takes a
-// picture of the screen, or of one window, with exactly that protocol
+// capture <screencopy|ext|export|window:app_id> <shm|dmabuf> <file.ppm> [<frames>]:
+// takes a picture of the screen, or of one window (by app_id or title), with
+// exactly that protocol.
+// With ext and a number of frames (0: until it is stopped), it goes on in the
+// same session, puts each frame in the file and prints "frame <n>".
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <gbm.h>
@@ -31,12 +34,15 @@ static int w, h, stride, done, use_dma;
 static uint32_t fmt;
 static struct wl_buffer *buf;
 static void *px;
+static size_t mapped;
 static struct gbm_bo *bo;
 static const char *outf;
 static const char *want;
 static struct ext_foreign_toplevel_handle_v1 *tlh;
+static int frames = 1, got;
+static struct ext_image_copy_capture_session_v1 *session;
 
-static void write_out(void) {
+static void save(void) {
 	struct gbm_bo *m = bo;
 	void *md = 0;
 	uint32_t st = stride;
@@ -48,7 +54,9 @@ static void write_out(void) {
 			exit(2);
 		}
 	}
-	FILE *f = fopen(outf, "wb");
+	char tmp[4096];
+	snprintf(tmp, sizeof(tmp), "%s.new", outf);
+	FILE *f = fopen(tmp, "wb");
 	fprintf(f, "P6 %d %d 255\n", w, h);
 	int bgr = (fmt == WL_SHM_FORMAT_ARGB8888 || fmt == WL_SHM_FORMAT_XRGB8888 ||
 		   fmt == DRM_FORMAT_XRGB8888 || fmt == DRM_FORMAT_ARGB8888);
@@ -80,6 +88,14 @@ static void write_out(void) {
 		}
 	}
 	fclose(f);
+	rename(tmp, outf);
+	if (m) {
+		gbm_bo_unmap(m, md);
+	}
+}
+
+static void write_out(void) {
+	save();
 	exit(0);
 }
 
@@ -108,7 +124,8 @@ static void mk(void) {
 	} else {
 		int fd = memfd_create("c", 0);
 		ftruncate(fd, stride * h);
-		px = mmap(0, stride * h, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+		mapped = stride * h;
+		px = mmap(0, mapped, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 		struct wl_shm_pool *p = wl_shm_create_pool(shm, fd, stride * h);
 		buf = wl_shm_pool_create_buffer(p, 0, w, h, stride, fmt);
 	}
@@ -198,13 +215,45 @@ static void f_p(void *a, struct ext_image_copy_capture_frame_v1 *f, uint32_t x, 
 		uint32_t z) {
 }
 
+static const struct ext_image_copy_capture_frame_v1_listener fl;
+
+static void next_frame(struct ext_image_copy_capture_frame_v1 *f, int fresh) {
+	ext_image_copy_capture_frame_v1_destroy(f);
+	f = ext_image_copy_capture_session_v1_create_frame(session);
+	ext_image_copy_capture_frame_v1_add_listener(f, &fl, 0);
+	ext_image_copy_capture_frame_v1_attach_buffer(f, buf);
+	if (fresh) {
+		ext_image_copy_capture_frame_v1_damage_buffer(f, 0, 0, w, h);
+	}
+	ext_image_copy_capture_frame_v1_capture(f);
+}
+
 static void f_r(void *a, struct ext_image_copy_capture_frame_v1 *f) {
-	write_out();
+	save();
+	printf("frame %d %dx%d\n", ++got, w, h);
+	fflush(stdout);
+	if (got == frames) {
+		exit(0);
+	}
+	next_frame(f, 0);
 }
 
 static void f_f(void *a, struct ext_image_copy_capture_frame_v1 *f, uint32_t r) {
-	printf("failed %u\n", r);
-	exit(3);
+	if (frames == 1 || r != EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS) {
+		printf("failed %u\n", r);
+		exit(3);
+	}
+	// The size changed, as the session said before: a new buffer, as a client
+	// of a screen cast does
+	wl_buffer_destroy(buf);
+	if (bo) {
+		gbm_bo_destroy(bo);
+		bo = 0;
+	} else {
+		munmap(px, mapped);
+	}
+	mk();
+	next_frame(f, 1);
 }
 static const struct ext_image_copy_capture_frame_v1_listener fl = {f_t, f_d, f_p, f_r, f_f};
 static struct gbm_import_fd_modifier_data im;
@@ -248,7 +297,11 @@ static void h_c(void *a, struct ext_foreign_toplevel_handle_v1 *t) {
 static void h_dn(void *a, struct ext_foreign_toplevel_handle_v1 *t) {
 }
 
+// By its app_id, or its title: X11 windows have no app_id there
 static void h_t(void *a, struct ext_foreign_toplevel_handle_v1 *t, const char *s) {
+	if (want && !strcmp(s, want)) {
+		tlh = t;
+	}
 }
 
 static void h_a(void *a, struct ext_foreign_toplevel_handle_v1 *t, const char *s) {
@@ -294,6 +347,9 @@ static const struct wl_registry_listener rl = {g, gr};
 
 int main(int c, char **v) {
 	outf = v[3];
+	if (c > 4) {
+		frames = atoi(v[4]);
+	}
 	use_dma = !strcmp(v[2], "dmabuf");
 	d = wl_display_connect(0);
 	if (!d) {
@@ -304,7 +360,9 @@ int main(int c, char **v) {
 	wl_display_roundtrip(d);
 	int fd = open(getenv("RN") ? getenv("RN") : "/dev/dri/renderD128", O_RDWR);
 	gbm = gbm_create_device(fd);
-	alarm(5);
+	if (frames == 1) {
+		alarm(5);
+	}
 	if (!strcmp(v[1], "screencopy")) {
 		zwlr_screencopy_frame_v1_add_listener(
 		    zwlr_screencopy_manager_v1_capture_output(sc, 0, out), &sl, 0);
@@ -327,7 +385,7 @@ int main(int c, char **v) {
 			so = ext_foreign_toplevel_image_capture_source_manager_v1_create_source(
 			    ts, tlh);
 		}
-		struct ext_image_copy_capture_session_v1 *s =
+		struct ext_image_copy_capture_session_v1 *s = session =
 		    ext_image_copy_capture_manager_v1_create_session(ec, so, 0);
 		ext_image_copy_capture_session_v1_add_listener(s, &cl, 0);
 		while (!done && wl_display_dispatch(d) >= 0)

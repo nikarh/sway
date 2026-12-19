@@ -5,7 +5,7 @@ the test windows in what it hands out. Needs root, for the permissions file. See
 run.sh.
 """
 
-import os, subprocess as sp, time, shutil, sys, collections, signal
+import os, subprocess as sp, time, shutil, sys, collections, signal, threading
 
 BUILD = os.environ.get("BUILD", "/build")
 SWAY = BUILD + "/sway/sway"
@@ -513,6 +513,111 @@ if part("blur"):
     check("pixman: no blur offered", caps == "caps 0", caps)
     s.stop()
 
+if part("offscreen"):
+    # A window on a workspace that isn't shown: its first frame comes from what it last drew,
+    # later changes come too, and it gets frame callbacks while it is captured, only then.
+    BLUE = (0, 0, 255)
+
+    class Live:
+        """A capture that goes on, in one session: the frames so far, and the last one"""
+
+        def __init__(s, sway, app, f):
+            s.f = f
+            if os.path.exists(f):
+                os.unlink(f)
+            os.chmod(os.path.dirname(f), 0o1777)
+            s.p = sp.Popen(**user([CAP, "window:" + app, "shm", f, "0"], sway.env, stdout=sp.PIPE, text=True))
+            s.frames = []
+            threading.Thread(target=lambda: s.frames.extend(s.p.stdout), daemon=True).start()
+
+        def wait(s, n, secs=2):
+            for _ in range(int(secs * 20)):
+                if len(s.frames) >= n:
+                    return True
+                time.sleep(0.05)
+            return False
+
+        def colors(s):
+            b = open(s.f, "rb").read().split(b"\n", 1)[1]
+            return collections.Counter(zip(b[0::3], b[1::3], b[2::3]))
+
+        def stop(s):
+            s.p.kill()
+            s.p.wait()
+
+    def callbacks():
+        try:
+            return int(open("/tmp/frames").read())
+        except (OSError, ValueError):
+            return 0
+
+    rules(HIDE)
+    os.makedirs("/tmp/live", exist_ok=True)
+    if os.path.exists("/tmp/frames"):
+        os.unlink("/tmp/frames")
+    open("/tmp/frames", "w").close()
+    os.chown("/tmp/frames", 1000, 1000)
+    s = Sway("output * mode --custom 1280x800@60Hz\nassign [app_id=born] workspace 3\n")
+    s.msg("workspace 2")
+    still = s.run("env", "SWITCH=0000ff", WIN, "still", "ff0000")
+    s.run("env", "FRAMES=/tmp/frames", WIN, "video", "00ff00")
+    s.run(WIN, "org.keepassxc.KeePassXC", "ff0000")
+    time.sleep(0.3)
+    s.msg("workspace 1")
+    s.run(WIN, "born", "ff0000")
+
+    for app in ("still", "born"):
+        c, i = s.cap("window:" + app)
+        check(f"{app}: the first frame, without showing the window", n(c, RED) > 30000, (i, c and c.most_common(3)))
+
+    a = Live(s, "still", "/tmp/live/a.ppm")
+    check("a capture that goes on: its first frame", a.wait(1), a.frames)
+    c, i = s.cap("window:still")
+    check("a second capture of it at the same time: its first frame too", n(c, RED) > 30000, (i, c and c.most_common(3)))
+    b = Live(s, "still", "/tmp/live/b.ppm")
+    check("and a third one, that goes on", b.wait(1), b.frames)
+    k = len(a.frames)
+    still.send_signal(signal.SIGUSR1)
+    check(
+        "a change of the window reaches both",
+        a.wait(k + 1) and b.wait(2) and n(a.colors(), BLUE) > 30000 and n(b.colors(), BLUE) > 30000,
+        (a.frames[-2:], b.frames[-2:]),
+    )
+    k = len(a.frames) + len(b.frames)
+    time.sleep(1)
+    check("then nothing more while it stays as it is", len(a.frames) + len(b.frames) == k, (a.frames, b.frames))
+    a.stop()
+    b.stop()
+
+    c0 = callbacks()
+    time.sleep(1)
+    check("a window that draws all the time draws nothing while not shown", callbacks() == c0, (c0, callbacks()))
+    v = Live(s, "video", "/tmp/live/v.ppm")
+    v.wait(1)
+    time.sleep(1)
+    v.stop()
+    got, frames = callbacks() - c0, len(v.frames)
+    check(
+        f"while it is captured: {got} frame callbacks, at the pace of the capture ({frames} frames)",
+        got > 20 and abs(got - frames) <= 3 and n(v.colors(), GRN) > 30000,
+        (got, frames),
+    )
+    c0 = callbacks()
+    time.sleep(1)
+    check("and none once the capture stopped", callbacks() - c0 <= 1, (c0, callbacks()))
+
+    c, i = s.cap("window:org.keepassxc.KeePassXC")
+    check("a hidden window there: still nothing of it", c is None or n(c, RED) == 0, (i, c and c.most_common(3)))
+    h = Live(s, "org.keepassxc.KeePassXC", "/tmp/live/h.ppm")
+    time.sleep(0.5)
+    c, i = s.cap("window:org.keepassxc.KeePassXC")
+    h.stop()
+    check(
+        "nor in two captures at once",
+        (not h.frames or n(h.colors(), RED) == 0) and (c is None or n(c, RED) == 0),
+        (h.frames, i, c and c.most_common(3)),
+    )
+    check("sway exits cleanly", s.stop() == 0)
 if part("file"):
 
     def start(text, **k):
