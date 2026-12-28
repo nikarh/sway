@@ -180,12 +180,12 @@ def unlock(wait=1.5):
     time.sleep(wait)
 
 
-def is_running():
-    return root("pgrep -r R,S,D,T -x hyprlock").returncode == 0
+def is_running(program="hyprlock"):
+    return root(f"pgrep -r R,S,D,T -x {program}").returncode == 0
 
 
-def kill():
-    root("pkill -9 -x hyprlock")
+def kill(program="hyprlock"):
+    root(f"pkill -9 -x {program}")
     time.sleep(0.2)
 
 
@@ -222,16 +222,38 @@ def screenshot(protocol="ext"):
 class Recording:
     """Every frame, as a program gets them: (time, colors at POINTS)"""
 
-    def __init__(self):
-        self.process = start(TEST + "/watch", *POINTS, output=open("/tmp/recording", "w"))
+    def __init__(self, output=None, points=POINTS):
+        self.path = f"/tmp/recording-{output or 'first'}"
+        self.points = points
+        self.process = start(
+            TEST + "/watch", *([output] if output else []), *points, output=open(self.path, "w")
+        )
         time.sleep(0.25)
 
     def stop(self):
         self.process.kill()
         self.process.wait()
         frames = []
-        for line in open("/tmp/recording"):
+        for line in open(self.path):
             shown, *colors = line.split()
-            if len(colors) == len(POINTS):
+            if len(colors) == len(self.points):
                 frames.append((float(shown), [tuple(map(int, c.split(","))) for c in colors]))
         return frames
+
+
+def times_visible(frames, shows):
+    """When something was visible: [(from, until)], by what `shows` says of the colors of a frame"""
+    periods, since = [], None
+    for shown, colors in frames:
+        if shows(colors) and since is None:
+            since = shown
+        elif not shows(colors) and since is not None:
+            periods.append((since, shown))
+            since = None
+    if since is not None:
+        periods.append((since, float("inf")))
+    return periods
+
+
+def sway_log():
+    return tail("/tmp/sway.log", 10**8)

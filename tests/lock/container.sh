@@ -64,7 +64,7 @@ cc -o /opt/test/window window.c xdg-shell-protocol.c -lwayland-client
 cc -I/usr/include/libdrm -o /opt/test/capture capture.c {dmabuf,copycapture,capsource,toplist,screencopy,export,xdg-shell}-protocol.c \
 	-lwayland-client -lgbm
 cc -o /opt/test/watch watch.c screencopy-protocol.c -lwayland-client
-cc -o /opt/test/locker locker.c {lock,alpha}-protocol.c -lwayland-client
+cc -o /opt/test/locker locker.c {lock,alpha}-protocol.c -lwayland-client -lm
 cc -shared -fPIC -o /opt/test/foreign.so foreign.c
 
 echo "Making the disk"

@@ -18,6 +18,12 @@
 // The lock screen can fade from the desktop and back with wp_alpha_modifier_v1. It
 // needs no picture of the desktop for that: the desktop itself stays visible behind
 // it, for as long as this at most. Nothing but the lock screen gets any input then.
+//
+// That happens once in each direction. The fade in ends on each output with its first
+// opaque frame, and for good with `locked`. The fade out begins with the first frame
+// after `locked` that is less opaque than the one before. Whether the session really is
+// about to be unlocked isn't known then, unlock_and_destroy only comes after the fade.
+// If it doesn't come in time, the desktop stays covered for the rest of the lock.
 #define FIRST_FRAME_TIMEOUT_MS 500
 #define FADE_TIMEOUT_MS 1000
 
@@ -25,10 +31,10 @@ struct sway_session_lock_output {
 	struct wlr_scene_tree *tree;
 	// Covers the desktop, disabled while that may be seen
 	struct wlr_scene_rect *background;
-	struct wl_event_source *cover_timer;
-	// The surface was opaque since the desktop was last visible. Without that it
-	// doesn't become visible again
-	bool may_fade;
+	struct wl_event_source *cover_timer; // for the fade in
+	// The surface was opaque before the fade out began, so it can take part in it
+	bool may_fade_out;
+	double opacity; // of the last frame in the fade out
 	struct sway_session_lock *lock;
 
 	struct sway_output *output;
@@ -71,10 +77,36 @@ static void cover_desktop(struct sway_session_lock_output *output) {
 	send_locked_if_covered(output->lock);
 }
 
-static void show_desktop(struct sway_session_lock_output *output, int timeout) {
-	output->may_fade = false;
+static void show_desktop(struct sway_session_lock_output *output) {
 	wlr_scene_node_set_enabled(&output->background->node, false);
-	wl_event_source_timer_update(output->cover_timer, timeout);
+}
+
+static void end_fade_out(struct sway_session_lock *lock) {
+	wl_event_source_timer_update(lock->fade_out_timer, 0);
+	struct sway_session_lock_output *output;
+	wl_list_for_each(output, &lock->outputs, link) {
+		output->may_fade_out = false;
+		cover_desktop(output);
+	}
+	sway_log(SWAY_INFO, "The session wasn't unlocked after the lock screen faded out, "
+		"covering the desktop until it is");
+}
+
+static int handle_fade_out_timer(void *data) {
+	end_fade_out(data);
+	return 0;
+}
+
+static void fade_out(struct sway_session_lock_output *output, double opacity) {
+	struct sway_session_lock *lock = output->lock;
+	if (!lock->faded_out) {
+		sway_log(SWAY_INFO, "The lock screen fades out, the desktop becomes visible");
+		lock->faded_out = true;
+		wl_event_source_timer_update(lock->fade_out_timer, FADE_TIMEOUT_MS);
+	}
+	output->may_fade_out = false;
+	output->opacity = opacity;
+	show_desktop(output);
 }
 
 static int handle_cover_timer(void *data) {
@@ -88,6 +120,7 @@ static int handle_cover_timer(void *data) {
 static void handle_surface_commit(struct wl_listener *listener, void *data) {
 	struct sway_session_lock_output *output =
 		wl_container_of(listener, output, surface_commit);
+	struct sway_session_lock *lock = output->lock;
 	struct wlr_surface *surface = output->surface->surface;
 	if (!surface->mapped) {
 		return;
@@ -95,11 +128,23 @@ static void handle_surface_commit(struct wl_listener *listener, void *data) {
 
 	const struct wlr_alpha_modifier_surface_v1_state *alpha =
 		wlr_alpha_modifier_v1_get_surface_state(surface);
-	if (alpha == NULL || alpha->multiplier >= 1) {
-		cover_desktop(output);
-		output->may_fade = true;
-	} else if (output->may_fade) {
-		show_desktop(output, FADE_TIMEOUT_MS);
+	double opacity = alpha == NULL ? 1 : alpha->multiplier;
+
+	if (!lock->sent_locked) {
+		if (opacity >= 1) {
+			output->may_fade_out = true;
+			cover_desktop(output);
+		}
+	} else if (!is_covered(output)) {
+		// Only ever towards the desktop: anything else isn't an unlock
+		if (opacity > output->opacity) {
+			end_fade_out(lock);
+		}
+		output->opacity = opacity;
+	} else if (opacity < 1 && output->may_fade_out) {
+		fade_out(output, opacity);
+	} else if (opacity >= 1 && !lock->faded_out) {
+		output->may_fade_out = true;
 	}
 }
 
@@ -224,7 +269,7 @@ static void handle_new_surface(struct wl_listener *listener, void *data) {
 	sway_assert(!lock_output->surface, "Tried to reassign a surface to an existing output");
 
 	lock_output->surface = lock_surface;
-	lock_output->may_fade = false;
+	lock_output->may_fade_out = false;
 
 	wlr_scene_subsurface_tree_create(lock_output->tree, lock_surface->surface);
 
@@ -328,6 +373,7 @@ static void sway_session_lock_destroy(struct sway_session_lock* lock) {
 	if (server.session_lock.lock == lock) {
 		server.session_lock.lock = NULL;
 	}
+	wl_event_source_remove(lock->fade_out_timer);
 
 	if (!lock->abandoned) {
 		wl_list_remove(&lock->destroy.link);
@@ -373,8 +419,10 @@ static void handle_abandon(struct wl_listener *listener, void *data) {
 	sway_log(SWAY_INFO, "session lock abandoned");
 
 	lock->abandoned = true;
+	wl_event_source_timer_update(lock->fade_out_timer, 0);
 	struct sway_session_lock_output *lock_output;
 	wl_list_for_each(lock_output, &lock->outputs, link) {
+		lock_output->may_fade_out = false;
 		cover_desktop(lock_output);
 		wlr_scene_rect_set_color(lock_output->background,
 			(float[4]){ 1.f, 0.f, 0.f, 1.f });
@@ -415,6 +463,15 @@ static void handle_session_lock(struct wl_listener *listener, void *data) {
 		return;
 	}
 
+	sway_lock->fade_out_timer = wl_event_loop_add_timer(server.wl_event_loop,
+		handle_fade_out_timer, sway_lock);
+	if (!sway_lock->fade_out_timer) {
+		sway_log(SWAY_ERROR, "failed to allocate a session lock timer");
+		free(sway_lock);
+		wlr_session_lock_v1_destroy(lock);
+		return;
+	}
+
 	sway_lock->lock = lock;
 	wl_list_init(&sway_lock->outputs);
 
@@ -443,7 +500,8 @@ static void handle_session_lock(struct wl_listener *listener, void *data) {
 	struct sway_session_lock_output *lock_output;
 	wl_list_for_each(lock_output, &sway_lock->outputs, link) {
 		if (!was_locked && lock_output->output->wlr_output->enabled) {
-			show_desktop(lock_output, FIRST_FRAME_TIMEOUT_MS);
+			show_desktop(lock_output);
+			wl_event_source_timer_update(lock_output->cover_timer, FIRST_FRAME_TIMEOUT_MS);
 		}
 	}
 	send_locked_if_covered(sway_lock);

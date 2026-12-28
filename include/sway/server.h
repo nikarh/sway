@@ -16,6 +16,9 @@ struct sway_session_lock {
 	struct wlr_surface *focused;
 	bool abandoned;
 	bool sent_locked;
+	// The one fade out of this lock has begun, and may be over
+	bool faded_out;
+	struct wl_event_source *fade_out_timer;
 
 	struct wl_list outputs; // struct sway_session_lock_output
 

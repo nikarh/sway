@@ -137,7 +137,13 @@ It locks no later than before: from the request on, no other program gets any in
 
 - It's covered after 500 ms without a first frame, and after 1 s of fading, also when the lock screen hangs.
 - It's covered when the lock screen crashes.
-- Only then does sway report the session as locked, which is what programs wait for before sleep.
+- Only then does sway report the session as locked, which is what programs wait for before sleep. From there on the lock
+  screen can't fade in any more, on any monitor.
+- It can fade out once for each lock, for 1 s at most. If it doesn't unlock the session by then, or gets more opaque
+  again, the desktop is covered until it does. Sway logs both, at `INFO`.
+
+What sway can't know is whether the lock screen is about to unlock when it starts to fade out: it only says so
+afterwards.
 
 ## Blur behind glass
 

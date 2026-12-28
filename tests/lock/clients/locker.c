@@ -8,9 +8,18 @@
 //   locker glass       stays at opacity 0
 //   locker glassplain  draws transparent pixels, without the opacity protocol
 //   locker blink       opaque once, then at opacity 0 again and again
+//   locker repeat      fades out again and again, opaque in between
+//   locker flicker     the same, with fades so short that no time limit ends them
+//   locker late        its first picture is transparent but doesn't say so, then it fades in
+//   locker remake      fades out, and again with a new surface
+//   locker uneven      fades in on the first display, meanwhile repeats on the others
+//
+// It covers every display, also one that is connected later. SIGUSR1 unlocks.
 #define _GNU_SOURCE
 #include <fcntl.h>
+#include <math.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,14 +33,27 @@
 
 static struct wl_compositor *compositor;
 static struct wl_shm *shm;
-static struct wl_output *output;
 static struct ext_session_lock_manager_v1 *manager;
 static struct wp_alpha_modifier_v1 *alpha_modifier;
 
 static const char *mode;
-static struct wl_surface *surface;
-static struct wp_alpha_modifier_surface_v1 *alpha;
-static int width, height;
+static struct ext_session_lock_v1 *lock;
+static volatile sig_atomic_t unlock;
+
+struct screen {
+	struct wl_output *output;
+	uint32_t name;
+	struct wl_surface *surface;
+	struct ext_session_lock_surface_v1 *lock_surface;
+	struct wp_alpha_modifier_surface_v1 *alpha;
+	int width, height;
+	double since; // it has a size
+	bool remade;
+};
+
+#define MAX_SCREENS 8
+static struct screen screens[MAX_SCREENS];
+static int screen_count;
 
 static bool is(const char *name) {
 	return strcmp(mode, name) == 0;
@@ -62,7 +84,16 @@ static const struct ext_session_lock_v1_listener lock_listener = {
 	.finished = handle_finished,
 };
 
-static void draw(uint32_t color, uint32_t opacity) {
+static void handle_release(void *data, struct wl_buffer *buffer) {
+	wl_buffer_destroy(buffer);
+}
+
+static const struct wl_buffer_listener buffer_listener = {
+	.release = handle_release,
+};
+
+static void draw(struct screen *screen, uint32_t color, double opacity) {
+	int width = screen->width, height = screen->height;
 	size_t size = width * height * 4;
 	int fd = memfd_create("locker", MFD_CLOEXEC);
 	ftruncate(fd, size);
@@ -77,25 +108,83 @@ static void draw(uint32_t color, uint32_t opacity) {
 		width * 4, WL_SHM_FORMAT_ARGB8888);
 	wl_shm_pool_destroy(pool);
 	close(fd);
-	wl_surface_attach(surface, buffer, 0, 0);
-	wl_surface_damage(surface, 0, 0, width, height);
-	if (alpha != NULL) {
-		wp_alpha_modifier_surface_v1_set_multiplier(alpha, opacity);
+	wl_surface_attach(screen->surface, buffer, 0, 0);
+	wl_buffer_add_listener(buffer, &buffer_listener, NULL);
+	wl_surface_damage(screen->surface, 0, 0, width, height);
+	if (screen->alpha != NULL) {
+		wp_alpha_modifier_surface_v1_set_multiplier(screen->alpha, opacity * UINT32_MAX);
 	}
-	wl_surface_commit(surface);
+	wl_surface_commit(screen->surface);
+}
+
+// Opaque for a while, then a fade of this many seconds, and again
+static double repeat(double t, double opaque, double fade) {
+	t = fmod(t, opaque + fade);
+	return t < opaque ? 1 : 0.5 * (1 - (t - opaque) / fade);
+}
+
+static double opacity_at(struct screen *screen, double t) {
+	if (is("blink")) {
+		return t < 0.5 ? 1 : 0;
+	} else if (is("repeat")) {
+		return repeat(t, 0.5, 1.3);
+	} else if (is("flicker")) {
+		return repeat(t, 0.1, 0.2);
+	} else if (is("remake")) {
+		return repeat(t, 0.3, 0.5);
+	} else if (is("late")) {
+		return t < 0.3 ? 1 : fmin(0.15 + (t - 0.3), 1);
+	} else if (is("uneven")) {
+		return screen != &screens[0] ? repeat(t, 0.1, 0.2) : t < 0.9 ? 0.3 : 1;
+	}
+	return 0;
+}
+
+static void draw_now(struct screen *screen) {
+	double t = now() - screen->since;
+	bool empty = is("glassplain") || (is("late") && t < 0.3);
+	draw(screen, empty ? 0 : 0xff808080, opacity_at(screen, t));
 }
 
 static void handle_configure(void *data, struct ext_session_lock_surface_v1 *lock_surface,
 		uint32_t serial, uint32_t w, uint32_t h) {
-	width = w;
-	height = h;
+	struct screen *screen = data;
+	if (screen->width == 0) {
+		screen->since = now();
+	}
+	screen->width = w;
+	screen->height = h;
 	ext_session_lock_surface_v1_ack_configure(lock_surface, serial);
-	draw(is("glassplain") ? 0 : 0xff808080, is("blink") ? UINT32_MAX : 0);
+	draw_now(screen);
 }
 
 static const struct ext_session_lock_surface_v1_listener surface_listener = {
 	.configure = handle_configure,
 };
+
+static void cover(struct screen *screen) {
+	screen->width = 0;
+	screen->surface = wl_compositor_create_surface(compositor);
+	if (!is("glassplain")) {
+		screen->alpha = wp_alpha_modifier_v1_get_surface(alpha_modifier, screen->surface);
+	}
+	screen->lock_surface =
+		ext_session_lock_v1_get_lock_surface(lock, screen->surface, screen->output);
+	ext_session_lock_surface_v1_add_listener(screen->lock_surface, &surface_listener, screen);
+}
+
+static void uncover(struct screen *screen) {
+	if (screen->surface == NULL) {
+		return;
+	}
+	if (screen->alpha != NULL) {
+		wp_alpha_modifier_surface_v1_destroy(screen->alpha);
+	}
+	ext_session_lock_surface_v1_destroy(screen->lock_surface);
+	wl_surface_destroy(screen->surface);
+	screen->alpha = NULL;
+	screen->surface = NULL;
+}
 
 static void handle_global(void *data, struct wl_registry *registry, uint32_t name,
 		const char *interface, uint32_t version) {
@@ -103,8 +192,13 @@ static void handle_global(void *data, struct wl_registry *registry, uint32_t nam
 		shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
 	} else if (strcmp(interface, wl_compositor_interface.name) == 0) {
 		compositor = wl_registry_bind(registry, name, &wl_compositor_interface, 4);
-	} else if (strcmp(interface, wl_output_interface.name) == 0 && output == NULL) {
-		output = wl_registry_bind(registry, name, &wl_output_interface, 2);
+	} else if (strcmp(interface, wl_output_interface.name) == 0 && screen_count < MAX_SCREENS) {
+		struct screen *screen = &screens[screen_count++];
+		screen->name = name;
+		screen->output = wl_registry_bind(registry, name, &wl_output_interface, 2);
+		if (lock != NULL && !is("nosurface")) {
+			cover(screen);
+		}
 	} else if (strcmp(interface, ext_session_lock_manager_v1_interface.name) == 0) {
 		manager = wl_registry_bind(registry, name,
 			&ext_session_lock_manager_v1_interface, 1);
@@ -115,12 +209,22 @@ static void handle_global(void *data, struct wl_registry *registry, uint32_t nam
 }
 
 static void handle_global_remove(void *data, struct wl_registry *registry, uint32_t name) {
+	for (int i = 0; i < screen_count; i++) {
+		if (screens[i].name == name) {
+			uncover(&screens[i]);
+			screens[i].name = 0;
+		}
+	}
 }
 
 static const struct wl_registry_listener registry_listener = {
 	.global = handle_global,
 	.global_remove = handle_global_remove,
 };
+
+static void handle_signal(int signal) {
+	unlock = 1;
+}
 
 static void print_profile(void) {
 	char label[256] = "none";
@@ -164,26 +268,22 @@ int main(int argc, char **argv) {
 	}
 
 	say("lock");
-	struct ext_session_lock_v1 *lock = ext_session_lock_manager_v1_lock(manager);
+	signal(SIGUSR1, handle_signal);
+	lock = ext_session_lock_manager_v1_lock(manager);
 	ext_session_lock_v1_add_listener(lock, &lock_listener, NULL);
-	if (!is("nosurface")) {
-		surface = wl_compositor_create_surface(compositor);
-		if (!is("glassplain")) {
-			alpha = wp_alpha_modifier_v1_get_surface(alpha_modifier, surface);
-		}
-		ext_session_lock_surface_v1_add_listener(
-			ext_session_lock_v1_get_lock_surface(lock, surface, output),
-			&surface_listener, NULL);
+	for (int i = 0; i < screen_count && !is("nosurface"); i++) {
+		cover(&screens[i]);
 	}
 
-	double start = now(), last = 0;
-	while (true) {
+	bool draws = !is("nosurface") && !is("glassplain");
+	double last = 0;
+	while (!unlock) {
 		while (wl_display_prepare_read(display) != 0) {
 			wl_display_dispatch_pending(display);
 		}
 		wl_display_flush(display);
 		struct pollfd fd = { .fd = wl_display_get_fd(display), .events = POLLIN };
-		if (poll(&fd, 1, 30) > 0) {
+		if (poll(&fd, 1, 15) > 0) {
 			wl_display_read_events(display);
 		} else {
 			wl_display_cancel_read(display);
@@ -191,11 +291,27 @@ int main(int argc, char **argv) {
 		if (wl_display_dispatch_pending(display) < 0) {
 			return 1;
 		}
-		// Keeps asking for a transparent lock screen
-		if ((is("blink") || is("glass")) && width > 0 &&
-				now() - start > 0.5 && now() - last > 0.03) {
-			last = now();
-			draw(0xff808080, 0);
+		// Not waiting for sway to ask for frames
+		if (!draws || now() - last < 0.03) {
+			continue;
+		}
+		last = now();
+		for (int i = 0; i < screen_count; i++) {
+			struct screen *screen = &screens[i];
+			if (screen->surface == NULL || screen->width == 0) {
+				continue;
+			}
+			if (is("remake") && !screen->remade && now() - screen->since > 0.55) {
+				screen->remade = true;
+				uncover(screen);
+				cover(screen);
+				continue;
+			}
+			draw_now(screen);
 		}
 	}
+	say("unlock");
+	ext_session_lock_v1_unlock_and_destroy(lock);
+	wl_display_roundtrip(display);
+	return 0;
 }
