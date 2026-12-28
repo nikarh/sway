@@ -244,7 +244,7 @@ tests/lock/run.sh                # and the lock screen, in a VM
 The animations here are recorded from real runs in the same VM, filmed from its monitors: `tests/demo/record.sh`.
 
 wlroots is built in, as a subproject: a release, 0.20.3 now, with the patches in `subprojects/packagefiles`. So the
-system doesn't need it, and an update of the system's wlroots changes nothing here. Five of the patches are mine, the
+system doesn't need it, and an update of the system's wlroots changes nothing here. Six of the patches are mine, the
 others are fixes from its `master`:
 
 | | |
@@ -253,6 +253,7 @@ others are fixes from its `master`:
 | `wlroots-12-ext-background-effect-…` | the protocol for blur, from wlroots' `master` |
 | `wlroots-13-render-…`, `wlroots-14-scene-…` | the blur itself |
 | `wlroots-15-ext-image-capture-source-v1-scene-…` | the last frame for a capture of a window that asks for one |
+| `wlroots-16-scene-clear-…` | no blinking line at the edge of a screen with a fractional scale |
 | `wlroots-keep-max-bpc` | no modeset after the boot splash |
 
 To build it, follow [upstream's instructions](../README.md#compiling-from-source), after

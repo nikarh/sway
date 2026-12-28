@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nikolay Arhipov <n@arhipov.net>
+Date: Tue, 29 Dec 2026 01:11:20 +0200
+Subject: [PATCH] scene: clear the pixels past the end of the logical size
+
+With a fractional scale the logical size of an output is rounded down: 2560
+pixels at scale 1.4 are 1828, which end at pixel 2559. Nothing is rendered in
+the last column, but the opaque regions of the nodes are rounded up when they
+are taken out of the background, so it wasn't cleared either. It kept what the
+buffer had before, and as each buffer of the swapchain had something else, it
+blinked. The same for the last row.
+---
+ types/scene/wlr_scene.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/types/scene/wlr_scene.c b/types/scene/wlr_scene.c
+index 8429c66..8ebde07 100644
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -2908,6 +2908,24 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
+ 		if (floor(render_data.scale) != render_data.scale) {
+ 			wlr_region_expand(&background, &background, 1);
+ 
++			// The logical size is rounded down, so nodes that fill the output
++			// can end before its last pixels. The opaque regions are rounded
++			// up and cover them, but nothing is rendered there.
++			int end_x = round(render_data.logical.width * render_data.scale);
++			int end_y = round(render_data.logical.height * render_data.scale);
++			pixman_region32_t edges;
++			pixman_region32_init_rect(&edges, 0, 0,
++				render_data.trans_width, render_data.trans_height);
++			pixman_region32_t reached;
++			pixman_region32_init_rect(&reached, 0, 0, end_x, end_y);
++			pixman_region32_subtract(&edges, &edges, &reached);
++			pixman_region32_fini(&reached);
++			wlr_region_transform(&edges, &edges,
++				wlr_output_transform_invert(render_data.transform),
++				render_data.trans_width, render_data.trans_height);
++			pixman_region32_union(&background, &background, &edges);
++			pixman_region32_fini(&edges);
++
+ 			// reintersect with the damage because we never want to render
+ 			// outside of the damage region
+ 			pixman_region32_intersect(&background, &background, &render_data.damage);

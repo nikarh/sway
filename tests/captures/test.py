@@ -5,7 +5,7 @@ the test windows in what it hands out. Needs root, for the permissions file. See
 run.sh.
 """
 
-import os, subprocess as sp, time, shutil, sys, collections, signal, threading
+import ctypes, os, subprocess as sp, time, shutil, sys, collections, signal, threading
 
 BUILD = os.environ.get("BUILD", "/build")
 SWAY = BUILD + "/sway/sway"
@@ -764,5 +764,36 @@ if part("file"):
     )
     check("comments, quotes, one line", n(c, RED) == 0 and n(c, GRN) > 1000 and not l, l)
     s.stop()
+if part("edges"):
+    # With a fractional scale the last pixels can be past the logical size, where no window is. They are black, not
+    # what the buffer had before, here the red from scale 1
+    rules(None)
+    for width, height, scale, transform in (
+        (2560, 1600, 1.4, "normal"),
+        (2560, 1600, 1.4, "90"),
+        (2560, 1600, 1.4, "flipped-270"),
+        (2560, 1600, 1.2, "normal"),
+        (3840, 2160, 1.2, "normal"),
+    ):
+        s = Sway(f"output * mode --custom {width}x{height} transform {transform} bg #ff0000 solid_color\n")
+        s.run(WIN, "cover", "00ff00")
+        for x in range(4):  # a new picture in each buffer
+            s.msg(f'[app_id="cover"] move position {x * 40} 100')
+        s.msg(f"output * scale {scale}")
+        time.sleep(0.5)
+        # wlroots calculates with floats: 3840 pixels at 1.2 are 3199
+        w, h = (int(a / ctypes.c_float(scale).value) for a in (width, height))
+        want = width * height - round(w * scale) * round(h * scale)
+        black = []
+        for x in range(6):
+            s.msg(f'[app_id="cover"] move position {x * 40} 100')
+            c, i = s.cap("ext")
+            black.append(n(c, (0, 0, 0)))
+        check(
+            f"{width}x{height} at {scale}, {transform}: the {want} pixels past the end are black",
+            all(b == want for b in black) and n(c, RED) > 1000000,
+            (black, c and c.most_common(4)),
+        )
+        s.stop()
 print(f"\n{ok} passed, {bad} failed")
 sys.exit(bad > 0)
