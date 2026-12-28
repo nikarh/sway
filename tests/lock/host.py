@@ -123,6 +123,18 @@ def blue(color):
 
 def check_screen():
     """What only someone in front of the screen can see"""
+    if "takeover" in colors:
+        red, login = (255, 0, 0), (0x1E, 0x1F, 0x29)
+        seen = [c[0] for c in colors["takeover"]]
+        # Before that the screen is whatever it was
+        seen = seen[next((i for i, c in enumerate(seen) if c == red), len(seen)):]
+        near = lambda a, b: all(abs(x - y) <= 6 for x, y in zip(a, b))
+        check(
+            "on the screen, the picture from before sway stays until the login screen replaces it",
+            seen and near(seen[0], red) and all(near(c, red) or near(c, login) for c in seen),
+            [c for i, c in enumerate(seen) if i == 0 or c != seen[i - 1]],
+        )
+        check("which it does long before the timeout", seen and near(seen[-1], login), seen[-1:])
     if "fade in" in colors:
         seen = [c[0] for c in colors["fade in"]]
         check(

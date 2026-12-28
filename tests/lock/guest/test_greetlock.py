@@ -11,7 +11,59 @@ BACKGROUND = (0x1E, 0x1F, 0x29)
 FADE = 800
 
 
+GREETER_SWAY = """\
+xwayland disable
+# Long, so that it shows if the picture only goes once the time is up
+inherited_frame_timeout 8000
+inherited_frame_fade 0
+exec sh -c 'greetlock greeter || swaymsg exit'
+"""
+GREETER_CONFIG = """\
+[animation]
+greeter_fade_in = { ms = 0, curve = [0.0, 0.0, 1.0, 1.0] }
+
+[[background]]
+color = "#1e1f29"
+"""
+PAINT = """\
+printf '\\033[?25l'
+python3 -c 'open("/dev/fb0", "wb", 0).write(bytes((0, 0, 255, 0)) * 1280 * 800)'
+sleep 1
+exec sway -V --unsupported-gpu -c /tmp/greeter.conf
+"""
+GREETD = """\
+[terminal]
+vt = 1
+
+[default_session]
+command = "systemd-cat --identifier=greeter sh /tmp/greeter.sh"
+user = "greeter"
+"""
+
+
+def takes_over():
+    """The login screen replaces what was on the screen before sway, at once and with nothing in between"""
+    root("systemd-tmpfiles --create greetlock.conf")
+    open("/tmp/greeter.conf", "w").write(GREETER_SWAY)
+    locker = open(GREETLOCK_CONFIG).read()
+    open(GREETLOCK_CONFIG, "w").write(GREETER_CONFIG)
+    open("/etc/greetd/config.toml", "w").write(GREETD)
+    # Red, as a boot splash would leave its picture there. Only now, since greetd clears the console before it starts the
+    # login screen. Without the blinking cursor of the console
+    open("/tmp/greeter.sh", "w").write(PAINT)
+    root("chmod 666 /dev/fb0")
+    ask("SCREEN takeover")
+    root("systemctl start greetd")
+    time.sleep(5)
+    ask("SCREEN takeover over")
+    log = root("journalctl -b -t greeter -o cat").stdout
+    check("sway keeps the picture from before it", "Inherited a" in log, log[-1500:])
+    root("systemctl stop greetd")
+    open(GREETLOCK_CONFIG, "w").write(locker)
+
+
 def run():
+    takes_over()
     set_rules(HIDE)
     text = open(GREETLOCK_CONFIG).read()
     text = re.sub(r"^fade = .*", 'fade = "compositor"', text, flags=re.M)
