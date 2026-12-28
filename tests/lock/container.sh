@@ -10,11 +10,16 @@ suites=()
 for arg; do
 	case $arg in
 	-v) verbose=1 ;;
-	fade | confinement | login | no-apparmor) suites+=("$arg") ;;
+	fade | confinement | login | no-apparmor | greetlock) suites+=("$arg") ;;
 	*) echo "Unknown suite $arg" && exit 2 ;;
 	esac
 done
 [ ${#suites[@]} -gt 0 ] || suites=(fade confinement login no-apparmor)
+if [ ! -f /src/greetlock.pkg.tar.zst ]; then
+	[[ " ${suites[*]} " != *" greetlock "* ]] || { echo "GREETLOCK isn't set"; exit 2; }
+elif [ $# -eq 0 ]; then
+	suites+=(greetlock)
+fi
 
 quietly() {
 	"$@" > /tmp/build.log 2>&1 || { tail -n 60 /tmp/build.log; exit 1; }
@@ -67,6 +72,12 @@ cc -o /opt/test/watch watch.c screencopy-protocol.c -lwayland-client
 cc -o /opt/test/locker locker.c {lock,alpha}-protocol.c -lwayland-client -lm
 cc -shared -fPIC -o /opt/test/foreign.so foreign.c
 
+if [ -f /src/greetlock.pkg.tar.zst ]; then
+	echo "Installing greetlock"
+	quietly pacman -Sy --noconfirm --needed polkit
+	quietly pacman -U --noconfirm /src/greetlock.pkg.tar.zst
+fi
+
 echo "Making the disk"
 cp $TESTS/guest/* /opt/test/
 cp -r /src/root/. /
@@ -89,12 +100,10 @@ echo vm > /vm/root/etc/hostname
 chmod 1777 /vm/root/tmp
 quietly mkfs.ext4 -q -d /vm/root /vm/root.img 12G
 
-failed=0
-for suite in "${suites[@]}"; do
-	printf '\n## %s\n' "$suite"
-	lsm=landlock,lockdown,yama,integrity,apparmor,bpf
+run_suite() {
+	local suite=$1 result=0 lsm=landlock,lockdown,yama,integrity,apparmor,bpf
 	[ "$suite" != no-apparmor ] || lsm=landlock,lockdown,yama,integrity,bpf
-	mkdir -p /vm/$suite && : > /vm/$suite/serial
+	mkdir -p /vm/$suite /pictures/$suite && : > /vm/$suite/serial
 	# snapshot=on: each suite starts with the same disk, nothing is written to it
 	timeout -k 5 400 qemu-system-x86_64 -machine q35 -enable-kvm -cpu host -smp 4 -m 3G -nodefaults -no-reboot \
 		-kernel /usr/lib/modules/*/vmlinuz -initrd /boot/initrd-vm \
@@ -103,7 +112,30 @@ for suite in "${suites[@]}"; do
 		-device virtio-gpu-gl-pci,xres=1280,yres=800 -display egl-headless,rendernode=/dev/dri/renderD128 \
 		-device virtio-keyboard-pci -serial file:/vm/$suite/serial \
 		-vnc unix:/vm/$suite/vnc -monitor unix:/vm/$suite/monitor,server,nowait 2> /vm/$suite/qemu &
-	python3 $TESTS/host.py /vm/$suite $verbose || failed=1
+	python3 $TESTS/host.py /vm/$suite $verbose /pictures/$suite || result=1
 	wait || true
-done
+	return $result
+}
+
+failed=0
+if [ "${JOBS:-1}" -gt 1 ]; then
+	for suite in "${suites[@]}"; do
+		while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do
+			wait -n || failed=1
+		done
+		run_suite "$suite" > "/vm/$suite.log" 2>&1 &
+	done
+	while [ -n "$(jobs -p)" ]; do
+		wait -n || failed=1
+	done
+	for suite in "${suites[@]}"; do
+		printf '\n## %s\n' "$suite"
+		cat "/vm/$suite.log"
+	done
+else
+	for suite in "${suites[@]}"; do
+		printf '\n## %s\n' "$suite"
+		run_suite "$suite" || failed=1
+	done
+fi
 exit $failed

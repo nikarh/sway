@@ -11,6 +11,8 @@ try:
         import test_fade as tests
     elif suite == "confinement":
         import test_confinement as tests
+    elif suite == "greetlock":
+        import test_greetlock as tests
     else:
         import test_login as tests
     tests.run()

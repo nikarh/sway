@@ -4,18 +4,19 @@ The tests run inside, see guest/. They ask for things with lines on the serial p
 
     @@ KEY t e s t ret     type this
     @@ SUSPEND             about to sleep, wake up again in a while
-    @@ SCREEN <name>       remember the colors on the screen under this name from now on
+    @@ SCREEN <name>       remember the colors on the screen under this name from now on, and with PICTURES
+                           each frame of it, in files that have the milliseconds in their name
 """
 
 import os, re, socket, struct, sys, threading, time
 
-DIR, VERBOSE = sys.argv[1], sys.argv[2] == "1"
+DIR, VERBOSE, PICTURES = sys.argv[1], sys.argv[2] == "1", sys.argv[3]
 # Where the tests look at the screen, as in guest/lib.py: the hidden window, the desktop, the other window
 POINTS = [(300, 250), (1000, 600), (950, 300)]
 WAKE_UP_AFTER = 6
 
 colors = {}  # name -> list of the colors at POINTS
-section = None
+section, section_start = None, 0.0
 current = None  # the colors at the moment
 failed = []
 
@@ -89,8 +90,24 @@ def record_screen():
         request(0 if resized else 1)
         if width > 1000:
             current = [tuple(pixels[(y * width + x) * 4 + i] for i in (2, 1, 0)) for x, y in POINTS]
-            if section:
-                colors[section].append(current)
+            name = section
+            if name:
+                colors[name].append(current)
+                if name.startswith("fade") and os.environ.get("PICTURES"):
+                    save_picture(name, width, height, pixels)
+
+
+def save_picture(name, width, height, pixels):
+    """At half the size"""
+    rgb = bytearray(width // 2 * (height // 2) * 3)
+    for y in range(height // 2):
+        row = pixels[y * 2 * width * 4 : (y * 2 + 1) * width * 4]
+        start = y * (width // 2) * 3
+        for i, channel in enumerate((2, 1, 0)):
+            rgb[start + i : start + width // 2 * 3 : 3] = row[channel::8]
+    milliseconds = (time.monotonic() - section_start) * 1000
+    with open(f"{PICTURES}/{name.replace(' ', '-')}-{milliseconds:05.0f}.ppm", "wb") as f:
+        f.write(b"P6 %d %d 255\n" % (width // 2, height // 2) + rgb)
 
 
 def screen_thread():
@@ -143,7 +160,7 @@ while not finished and time.time() < deadline:
         elif request[1] == "SCREEN":
             # Only changes are sent, and there may be none any more
             colors.setdefault(request[2], [current] if current else [])
-            section = request[2]
+            section, section_start = request[2], time.monotonic()
         elif request[1] == "SUSPEND":
             threading.Timer(WAKE_UP_AFTER, lambda: monitor.sendall(b"system_wakeup\n")).start()
         elif request[1] == "END":
