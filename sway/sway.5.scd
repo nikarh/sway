@@ -835,8 +835,9 @@ The default colors are:
 
 *inherited_frame_fade* <ms>
 	At startup, what was on the screen before sway (the login screen) stays
-	until the wallpaper is there, then fades out over this many milliseconds.
-	0 switches without a fade. Default is 600.
+	until the wallpaper is there, or another layer surface that is opaque and
+	covers the whole output, such as a login screen. Then it fades out over this
+	many milliseconds. 0 switches without a fade. Default is 600.
 
 *inherited_frame_timeout* <ms>
 	How long to wait for the wallpaper before fading out anyway. A login screen

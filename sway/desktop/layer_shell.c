@@ -278,6 +278,14 @@ static void handle_surface_commit(struct wl_listener *listener, void *data) {
 	}
 }
 
+// Nothing of what is behind it can be seen
+static bool covers_output(struct sway_layer_surface *surface) {
+	struct wlr_surface *wlr_surface = surface->layer_surface->surface;
+	pixman_box32_t box = { 0, 0, surface->output->width, surface->output->height };
+	return pixman_region32_contains_rectangle(&wlr_surface->opaque_region,
+		&box) == PIXMAN_REGION_IN;
+}
+
 static void handle_map(struct wl_listener *listener, void *data) {
 	struct sway_layer_surface *surface = wl_container_of(listener,
 			surface, map);
@@ -285,7 +293,10 @@ static void handle_map(struct wl_listener *listener, void *data) {
 	struct wlr_layer_surface_v1 *layer_surface =
 				surface->scene->layer_surface;
 
-	if (layer_surface->current.layer == ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND) {
+	// What was on the screen before sway has been replaced: by the wallpaper, or
+	// by something else that hides all of it, such as a login screen
+	if (layer_surface->current.layer == ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND ||
+			covers_output(surface)) {
 		output_fade_inherited_frame(surface->output);
 	}
 
