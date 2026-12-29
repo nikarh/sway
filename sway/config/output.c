@@ -737,6 +737,105 @@ struct output_config *find_output_config(struct sway_output *sway_output) {
 			config->output_configs->length, sway_output);
 }
 
+static bool has_mode(const struct output_config *oc) {
+	return oc->width > 0 ||
+		(oc->drm_mode.type != 0 && oc->drm_mode.type != (uint32_t)-1);
+}
+
+static bool has_position(const struct output_config *oc) {
+	return oc->x != INT_MAX && oc->y != INT_MAX;
+}
+
+void keep_output_layout(struct sway_config *old_config) {
+	struct sway_output *output;
+
+	// Outputs without a position are placed right of those that have one. If
+	// one gets its position from here on, the others would move.
+	bool keep_positions = false;
+	wl_list_for_each(output, &root->all_outputs, link) {
+		struct output_config *old = find_output_config_from_list(
+			(struct output_config **)old_config->output_configs->items,
+			old_config->output_configs->length, output);
+		struct output_config *new = find_output_config(output);
+		if (old && new && !has_position(old) && has_position(new)) {
+			keep_positions = true;
+		}
+		free_output_config(old);
+		free_output_config(new);
+	}
+
+	wl_list_for_each(output, &root->all_outputs, link) {
+		if (output == root->fallback_output) {
+			continue;
+		}
+		struct wlr_output *wlr_output = output->wlr_output;
+		struct output_config *old = find_output_config_from_list(
+			(struct output_config **)old_config->output_configs->items,
+			old_config->output_configs->length, output);
+		struct output_config *new = find_output_config(output);
+		struct output_config *keep = new_output_config(wlr_output->name);
+		if (!old || !new || !keep) {
+			sway_log(SWAY_ERROR, "Allocation failed");
+			free_output_config(old);
+			free_output_config(new);
+			free_output_config(keep);
+			return;
+		}
+
+		// What was set stays set. What wasn't, but is in the new config, gets
+		// the value the output has now.
+		keep->enabled = old->enabled;
+		if (old->enabled == -1 && new->enabled != -1) {
+			keep->enabled = 1;
+		}
+		// A disabled output has no values of its own
+		bool on = output->enabled;
+		if (has_mode(old)) {
+			keep->width = old->width;
+			keep->height = old->height;
+			keep->refresh_rate = old->refresh_rate > 0 ? old->refresh_rate : 0;
+			keep->custom_mode = old->custom_mode == 1;
+			memcpy(&keep->drm_mode, &old->drm_mode, sizeof(old->drm_mode));
+			if (keep->drm_mode.type == (uint32_t)-1) {
+				keep->drm_mode.type = 0;
+			}
+		} else if (on && has_mode(new)) {
+			keep->width = wlr_output->width;
+			keep->height = wlr_output->height;
+			keep->refresh_rate = wlr_output->refresh / 1000.f;
+			keep->custom_mode = wlr_output->current_mode == NULL;
+			keep->drm_mode.type = 0;
+		}
+		if (has_position(old)) {
+			keep->x = old->x;
+			keep->y = old->y;
+		} else if (on && keep_positions) {
+			keep->x = output->lx;
+			keep->y = output->ly;
+		}
+		if (old->scale > 0) {
+			keep->scale = old->scale;
+		} else if (on && new->scale > 0) {
+			keep->scale = wlr_output->scale;
+		}
+		if (old->transform != -1) {
+			keep->transform = old->transform;
+		} else if (on && new->transform != -1) {
+			keep->transform = wlr_output->transform;
+		}
+		if (old->adaptive_sync != -1) {
+			keep->adaptive_sync = old->adaptive_sync;
+		} else if (on && new->adaptive_sync != -1) {
+			keep->adaptive_sync = wlr_output->adaptive_sync_status ==
+				WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED;
+		}
+
+		free_output_config(old);
+		free_output_config(new);
+		store_output_config(keep);
+	}
+}
+
 static bool config_has_manual_mode(struct output_config *oc) {
 	if (!oc) {
 		return false;

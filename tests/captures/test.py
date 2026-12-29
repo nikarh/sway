@@ -5,7 +5,7 @@ the test windows in what it hands out. Needs root, for the permissions file. See
 run.sh.
 """
 
-import ctypes, os, subprocess as sp, time, shutil, sys, collections, signal, threading
+import ctypes, json, os, subprocess as sp, time, shutil, sys, collections, signal, threading
 
 BUILD = os.environ.get("BUILD", "/build")
 SWAY = BUILD + "/sway/sway"
@@ -795,5 +795,74 @@ if part("edges"):
             (black, c and c.most_common(4)),
         )
         s.stop()
+if part("reload"):
+    # With output_layout external a reload leaves the screens as they are, also for a moment
+    rules(None)
+
+    def layout(s):
+        r = sp.run(**user([MSG, "-rt", "get_outputs"], s.env, capture_output=True, text=True))
+        return {
+            o["name"]: (o["active"], o.get("scale"), o.get("transform"), *o["rect"].values(), o.get("current_mode", {}).get("width"))
+            for o in json.loads(r.stdout)
+        }
+
+    def reload(s, cfg=""):
+        """The layouts there were during a reload"""
+        if cfg:
+            open("/tmp/cfg", "a").write(cfg)
+        seen = [layout(s)]
+        sp.Popen(**user([MSG, "reload"], s.env, stdout=sp.DEVNULL))
+        end = time.time() + 1.5
+        while time.time() < end:
+            l = layout(s)
+            if l != seen[-1]:
+                seen.append(l)
+        return seen
+
+    A, B = "HEADLESS-1", "HEADLESS-2"
+    two = {"WLR_HEADLESS_OUTPUTS": "2"}
+    change = f"output {A} scale 1.4 position 0 0; output {B} mode --custom 1920x1080 position 914 50 transform 90"
+    for how in ("", "output_layout config\n", "output_layout external\n"):
+        s = Sway(f"output {A} scale 1.2\n" + how, two)
+        first = layout(s)[A][1]
+        s.msg(change)
+        seen = reload(s)
+        keeps = "external" in how
+        check(f"{how.strip() or 'the default'}: a reload {'keeps' if keeps else 'resets'} the layout",
+              abs(first - 1.2) < 0.01 and (len(seen) == 1) == keeps and abs(seen[0][A][1] - 1.4) < 0.01, seen)
+        s.stop()
+
+    s = Sway("output_layout external\n", two)
+    ident = {o["name"]: f'{o["make"]} {o["model"]} {o["serial"]}'
+             for o in json.loads(sp.run(**user([MSG, "-rt", "get_outputs"], s.env, capture_output=True, text=True)).stdout)}
+    s.msg(change)
+    seen = reload(s)
+    check("a change that isn't in the config stays", len(seen) == 1, seen)
+    seen = reload(s, f'output "{ident[A]}" scale 2 position 300 300 transform 180\noutput * scale 3 mode --custom 800x600\n')
+    check("what is added to the config for it doesn't count, by identifier and for all", len(seen) == 1, seen)
+    seen = reload(s)
+    check("a second reload", len(seen) == 1, seen)
+    s.msg(f"output {A} scale 1")
+    check("swaymsg output still works", layout(s)[A][1] == 1, layout(s))
+    s.msg("output * bg #ff0000 solid_color")
+    reload(s, "output * bg #0000ff solid_color\n")
+    c, i = s.cap("ext")
+    check("the wallpaper comes from the config", n(c, (0, 0, 255)) > 100000 and n(c, RED) == 0, c and c.most_common(3))
+    s.msg(f"output {B} disable")
+    seen = reload(s)
+    check("a disabled screen stays disabled", len(seen) == 1 and not seen[0][B][0], seen)
+    s.stop()
+
+    s = Sway("output_layout external\n", two)
+    seen = reload(s, f"output {A} scale 2 position 300 300 transform 90 mode --custom 800x600\noutput {B} disable\n")
+    check("nor for screens nothing was set for", len(seen) == 1, seen)
+    s.stop()
+    s = Sway(f"output {A} scale 2 position 10 20\noutput_layout external\n", two)
+    check("sway starts with what the config says", layout(s)[A][1] == 2 and layout(s)[A][3:5] == (10, 20), layout(s))
+    s.stop()
+    s = Sway("")
+    reload(s, "output_layout shikane\n")
+    check("a wrong word is an error", "Expected 'output_layout config|external'" in open("/tmp/sway.log").read())
+    s.stop()
 print(f"\n{ok} passed, {bad} failed")
 sys.exit(bad > 0)

@@ -16,6 +16,7 @@ It's based on the latest sway **release**, now 1.12, not on upstream's `master`.
 | [Blur behind glass](#blur-behind-glass) | translucent panels and notifications blur what is behind them |
 | [No flicker at the start](#no-flicker-at-the-start) | boot splash, login screen and desktop fade into each other |
 | [`env_file`](#env_file) | variables for programs, without a script at the login |
+| [`output_layout external`](#output_layout-external) | a reload leaves the screens as they are |
 | [Small things](#small-things) | pointer, fonts, fixes from upstream |
 
 On Arch it's `sway-nikarh-git` in [my pacman repository](https://github.com/nikarh/arch-repo).
@@ -216,6 +217,19 @@ PATH="$HOME/.local/bin:$PATH"
 
 The variables go to the programs that sway starts, and not to sway itself. The file is only read, nothing in it is
 executed, and a shell can load the same one. It's read again with `reload`.
+
+## output_layout external
+
+**Why:** shikane or kanshi sets the scale and the position of each screen. A reload of sway's config forgets that and
+goes back to what the config says, until the other program is told to do it again: every window changes its size twice.
+
+```
+output_layout external
+```
+
+A reload then leaves the connected screens as they are: on or off, mode, position, scale, rotation, adaptive sync.
+Changes made with `swaymsg output` stay too. `output` commands in the config still count when sway starts and for a
+screen connected later, and everything else in them, such as the wallpaper, on a reload too.
 
 ## Small things
 

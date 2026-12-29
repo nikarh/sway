@@ -92,6 +92,7 @@ sway_sources = files(
 	'commands/no_focus.c',
 	'commands/nop.c',
 	'commands/output.c',
+	'commands/output_layout.c',
 	'commands/popup_during_fullscreen.c',
 	'commands/primary_selection.c',
 	'commands/reload.c',

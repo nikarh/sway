@@ -167,6 +167,7 @@ sway_cmd cmd_nop;
 sway_cmd cmd_opacity;
 sway_cmd cmd_no_focus;
 sway_cmd cmd_output;
+sway_cmd cmd_output_layout;
 sway_cmd cmd_permit;
 sway_cmd cmd_popup_during_fullscreen;
 sway_cmd cmd_primary_selection;

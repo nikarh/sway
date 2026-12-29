@@ -555,6 +555,8 @@ struct sway_config {
 	bool show_marks;
 	enum alignment title_align;
 	bool primary_selection;
+	// Another program lays out the outputs, a reload leaves them as they are
+	bool output_layout_external;
 
 	bool tiling_drag;
 	int tiling_drag_threshold;
@@ -737,6 +739,13 @@ void apply_stored_output_configs(void);
  * same values from higher presedence configuration.
  */
 void store_output_config(struct output_config *oc);
+
+/**
+ * keep_output_layout keeps the layout of the connected outputs over a reload:
+ * whether they are enabled, their mode, position, scale, transform and adaptive
+ * sync. What the new config, now the global one, has for them doesn't count.
+ */
+void keep_output_layout(struct sway_config *old_config);
 
 struct output_config *find_output_config(struct sway_output *output);
 

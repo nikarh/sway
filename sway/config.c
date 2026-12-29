@@ -555,6 +555,9 @@ bool load_main_config(const char *file, bool is_active, bool validating) {
 
 		config->reloading = false;
 		if (is_active) {
+			if (config->output_layout_external) {
+				keep_output_layout(old_config);
+			}
 			request_modeset();
 			if (config->swaynag_config_errors.client != NULL) {
 				swaynag_show(&config->swaynag_config_errors);

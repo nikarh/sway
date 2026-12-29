@@ -905,6 +905,16 @@ The default colors are:
 	dialog will not be rendered. If _leave_fullscreen_, the window will exit
 	fullscreen mode and the dialog will be rendered.
 
+*output_layout* config|external
+	Who lays out the outputs. With _config_ (the default), a reload of the
+	config sets them to what the config says, and forgets what was changed
+	since. With _external_, another program does it, such as *kanshi*(1) or
+	*shikane*(1): a reload leaves the connected outputs as they are, whether
+	they are enabled, their mode, position, scale, transform and adaptive sync.
+	What *output* commands in the config say about these counts when sway
+	starts, and for outputs connected later. *output* commands with *swaymsg*(1)
+	work as always. This can only be used in the config file.
+
 *primary_selection* enabled|disabled
 	Enable or disable the primary selection clipboard. May only be configured
 	at launch. Default is _enabled_.
