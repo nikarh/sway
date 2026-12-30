@@ -726,7 +726,13 @@ const char *sway_output_scale_filter_to_string(enum scale_filter_mode scale_filt
 
 struct output_config *new_output_config(const char *name);
 
+/**
+ * apply_output_configs applies the configs in ocs to all outputs. Those in
+ * overrides, which have the names of outputs, go on top, whether a config in ocs
+ * matches an output by its name or by its identifier.
+ */
 bool apply_output_configs(struct output_config **ocs, size_t ocs_len,
+		struct output_config **overrides, size_t overrides_len,
 		bool test_only, bool degrade_to_off);
 
 void apply_stored_output_configs(void);

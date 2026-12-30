@@ -864,5 +864,29 @@ if part("reload"):
     reload(s, "output_layout shikane\n")
     check("a wrong word is an error", "Expected 'output_layout config|external'" in open("/tmp/sway.log").read())
     s.stop()
+if part("outputs"):
+    # What shikane or kanshi sets counts at once, also for a screen the config names by its identifier
+    rules(None)
+    A, B = "HEADLESS-1", "HEADLESS-2"
+    two = {"WLR_HEADLESS_OUTPUTS": "2"}
+
+    def outputs(s):
+        r = sp.run(**user([MSG, "-rt", "get_outputs"], s.env, capture_output=True, text=True))
+        return {o["name"]: o for o in json.loads(r.stdout)}
+
+    s = Sway("", two)
+    ident = {k: f'{o["make"]} {o["model"]} {o["serial"]}' for k, o in outputs(s).items()}
+    s.stop()
+    for how, name in (("nothing", None), ("its name", A), ("its identifier", ident[A]), ("*", "*")):
+        s = Sway(f'output "{name}" scale 1.25 position 0 0\n' if name else "", two)
+        r = sp.run(**user(["wlr-randr", "--output", A, "--scale", "1.6", "--pos", "0,0",
+                           "--output", B, "--scale", "1", "--pos", "800,0"], s.env, capture_output=True, text=True))
+        for when in ("at once", "after another change"):
+            o = outputs(s)
+            check(f"the config has the scale for {how}: the program's counts {when}, no screens overlap",
+                  r.returncode == 0 and abs(o[A]["scale"] - 1.6) < 0.01 and o[A]["rect"]["width"] == 800
+                  and o[B]["rect"]["x"] == 800, (r.stderr, {k: (v["scale"], v["rect"]) for k, v in o.items()}))
+            s.msg(f"output {B} max_render_time 1")
+        s.stop()
 print(f"\n{ok} passed, {bad} failed")
 sys.exit(bad > 0)

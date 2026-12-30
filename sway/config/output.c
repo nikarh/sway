@@ -1267,6 +1267,7 @@ out:
 }
 
 bool apply_output_configs(struct output_config **ocs, size_t ocs_len,
+		struct output_config **overrides, size_t overrides_len,
 		bool test_only, bool degrade_to_off) {
 	size_t configs_len = wl_list_length(&root->all_outputs);
 	struct matched_output_config *configs = calloc(configs_len, sizeof(*configs));
@@ -1285,6 +1286,11 @@ bool apply_output_configs(struct output_config **ocs, size_t ocs_len,
 		struct matched_output_config *config = &configs[config_idx++];
 		config->output = sway_output;
 		config->config = find_output_config_from_list(ocs, ocs_len, sway_output);
+		for (size_t idx = 0; config->config && idx < overrides_len; idx++) {
+			if (strcmp(overrides[idx]->name, sway_output->wlr_output->name) == 0) {
+				merge_output_config(config->config, overrides[idx]);
+			}
+		}
 	}
 
 	sort_output_configs_by_priority(configs, configs_len);
@@ -1299,7 +1305,7 @@ bool apply_output_configs(struct output_config **ocs, size_t ocs_len,
 
 void apply_stored_output_configs(void) {
 	apply_output_configs((struct output_config **)config->output_configs->items,
-			config->output_configs->length, false, true);
+			config->output_configs->length, NULL, 0, false, true);
 }
 
 void free_output_config(struct output_config *oc) {

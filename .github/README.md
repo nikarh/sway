@@ -231,6 +231,10 @@ A reload then leaves the connected screens as they are: on or off, mode, positio
 Changes made with `swaymsg output` stay too. `output` commands in the config still count when sway starts and for a
 screen connected later, and everything else in them, such as the wallpaper, on a reload too.
 
+What such a program sets also counts at once, whether the config names the screen `eDP-1` or by its make, model and
+serial. With the latter sway used to take the config's scale together with the program's position, so that two screens
+overlapped and one showed a part of the other, until the next change.
+
 ## Small things
 
 - **The mouse pointer shows up once it's used.** It used to appear over the boot splash as soon as sway started.

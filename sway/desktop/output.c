@@ -645,18 +645,14 @@ static struct output_config *output_config_for_config_head(
 static void output_manager_apply(struct sway_server *server,
 		struct wlr_output_configuration_v1 *cfg, bool test_only) {
 	bool ok = false;
-	size_t configs_len = config->output_configs->length + wl_list_length(&cfg->heads);
+	size_t configs_len = wl_list_length(&cfg->heads);
 	struct output_config **configs = calloc(configs_len, sizeof(*configs));
 	if (!configs) {
 		sway_log(SWAY_ERROR, "Allocation failed");
 		goto error;
 	}
-	size_t start_new_configs = config->output_configs->length;
-	for (size_t idx = 0; idx < start_new_configs; idx++) {
-		configs[idx] = config->output_configs->items[idx];
-	}
 
-	size_t config_idx = start_new_configs;
+	size_t config_idx = 0;
 	struct wlr_output_configuration_head_v1 *config_head;
 	wl_list_for_each(config_head, &cfg->heads, link) {
 		// Generate the configuration and store it as a temporary
@@ -672,15 +668,18 @@ static void output_manager_apply(struct sway_server *server,
 	// Try to commit without degrade to off enabled. Note that this will fail
 	// if any output configured for enablement fails to be enabled, even if it
 	// was not part of the config heads we were asked to configure.
-	ok = apply_output_configs(configs, configs_len, test_only, false);
+	// The new configs go on top of all stored ones, also of those that match an
+	// output by its identifier, as they will once they are stored.
+	ok = apply_output_configs(
+		(struct output_config **)config->output_configs->items,
+		config->output_configs->length, configs, configs_len, test_only, false);
 
 error_config:
-	for (size_t idx = start_new_configs; idx < configs_len; idx++) {
-		struct output_config *cfg = configs[idx];
+	for (size_t idx = 0; idx < config_idx; idx++) {
 		if (!test_only && ok) {
-			store_output_config(cfg);
+			store_output_config(configs[idx]);
 		} else {
-			free_output_config(cfg);
+			free_output_config(configs[idx]);
 		}
 	}
 	free(configs);
